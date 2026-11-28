@@ -1,4 +1,4 @@
-import { frappeApi } from '../../services/frappeApi';
+import { FrappeRequestError, frappeApi } from '../../services/frappeApi';
 import type {
   AssignmentUserGroupOption,
   AssignmentUserOption,
@@ -71,6 +71,28 @@ async function allPages<T>(
   }
 }
 
+/** The user's own Company restrictions, in the shape the User Permission list returns. */
+async function getCompanyUserPermissions(): Promise<
+  Array<{ for_value: string; apply_to_all_doctypes?: number; applicable_for?: string | null }>
+> {
+  const permissions = await frappeApi.getCurrentUserPermissions();
+  return (permissions.Company ?? []).map((permission) => ({
+    for_value: permission.doc,
+    apply_to_all_doctypes: permission.applicable_for ? 0 : 1,
+    applicable_for: permission.applicable_for ?? null,
+  }));
+}
+
+/** Employees for the Sales Representative picker, or null when the account cannot read them. */
+async function getEmployees(): Promise<EmployeeOption[] | null> {
+  try {
+    return await allPages<EmployeeOption>('Employee', ['name', 'employee_name', 'user_id']);
+  } catch (error) {
+    if (error instanceof FrappeRequestError && error.status === 403) return null;
+    throw error;
+  }
+}
+
 export async function loadOptions(user: string) {
   const [
     companies,
@@ -87,21 +109,13 @@ export async function loadOptions(user: string) {
     styles,
   ] = await Promise.all([
     allPages<CompanyOption>('Company', ['name', 'default_currency', 'default_warehouse']),
-    getList<{ for_value: string; apply_to_all_doctypes?: number; applicable_for?: string | null }>(
-      'User Permission',
-      ['for_value', 'apply_to_all_doctypes', 'applicable_for'],
-      [
-        ['user', '=', user],
-        ['allow', '=', 'Company'],
-      ],
-      500,
-    ),
+    getCompanyUserPermissions(),
     getDocument<{ roles?: Array<{ role: string }> }>('User', user),
-    getDocument<{
+    frappeApi.getDocTypeMeta<{
       fields: Array<{ fieldname: string; label: string; fieldtype: string; options?: string }>;
       permissions?: Array<{ role: string; write?: number; if_owner?: number; permlevel?: number }>;
-    }>('DocType', 'Sales Order'),
-    allPages<EmployeeOption>('Employee', ['name', 'employee_name', 'user_id']),
+    }>('Sales Order'),
+    getEmployees(),
     allPages<IncotermOption>('Incoterm', ['name', 'title']),
     allPages<ItemOption>('Item', ['item_code', 'item_name', 'stock_uom']),
     allPages<PaymentTermOption>('Payment Term', [
@@ -150,7 +164,8 @@ export async function loadOptions(user: string) {
   return {
     companies: allowed ? companies.filter((c) => allowed.includes(c.name)) : companies,
     canChangeCompany,
-    employees,
+    employees: employees ?? [],
+    employeesAvailable: employees !== null,
     incoterms,
     items,
     paymentTerms,
@@ -189,21 +204,29 @@ export async function getAllSalesOrders(): Promise<SalesOrderListOption[]> {
 }
 export async function getLinkedStatusMap(names: string[]) {
   if (!names.length) return {};
-  const [dns, invs] = await Promise.all([
-    allPages<SalesOrderLinked>('Delivery Note', ['name', 'status', 'docstatus', 'items']),
-    allPages<SalesOrderLinked>('Sales Invoice', ['name', 'status', 'docstatus', 'items']),
-  ]);
+  // Each doctype is read separately, so a missing permission on one (for example Sales Invoice for
+  // a Sales User) only marks that column as not available instead of failing both.
+  const readable = async (doctype: string) => {
+    try {
+      return await allPages<SalesOrderLinked>(doctype, ['name', 'status', 'docstatus', 'items']);
+    } catch (error) {
+      if (error instanceof FrappeRequestError && error.status === 403) return null;
+      throw error;
+    }
+  };
+  const [dns, invs] = await Promise.all([readable('Delivery Note'), readable('Sales Invoice')]);
+  const notAvailable = 'Not available';
   const out: Record<string, { deliveryNoteStatus: string; salesInvoiceStatus: string }> = {};
   for (const name of names) {
-    const dn = dns
+    const dn = (dns ?? [])
       .filter((d) => d.items?.some((i) => i.against_sales_order === name))
       .map((d) => d.status || (d.docstatus ? 'Submitted' : 'Draft'));
-    const inv = invs
+    const inv = (invs ?? [])
       .filter((d) => d.items?.some((i) => i.sales_order === name))
       .map((d) => d.status || (d.docstatus ? 'Submitted' : 'Draft'));
     out[name] = {
-      deliveryNoteStatus: [...new Set(dn)].join(', ') || '—',
-      salesInvoiceStatus: [...new Set(inv)].join(', ') || '—',
+      deliveryNoteStatus: dns ? [...new Set(dn)].join(', ') || '—' : notAvailable,
+      salesInvoiceStatus: invs ? [...new Set(inv)].join(', ') || '—' : notAvailable,
     };
   }
   return out;
@@ -436,10 +459,9 @@ export async function getItemPrices(code: string, priceList: string) {
 }
 
 export async function searchCustomers(query: string): Promise<CustomerOption[]> {
-  const metadata = await getDocument<{ fields: Array<{ fieldname: string; label: string }> }>(
-    'DocType',
-    'Customer',
-  );
+  const metadata = await frappeApi.getDocTypeMeta<{
+    fields: Array<{ fieldname: string; label: string }>;
+  }>('Customer');
   const display = metadata.fields.find((f) => f.label === 'Customer Name')?.fieldname;
   const fields = ['name', ...(display ? [display] : [])];
   const records = await getList<Record<string, unknown>>(
@@ -462,42 +484,38 @@ export async function searchCustomers(query: string): Promise<CustomerOption[]> 
 
 export async function getCustomerDetails(docName: string): Promise<CustomerOption> {
   const [addressMetadata, dynamicMetadata, customerDoc] = await Promise.all([
-    getDocument<{
+    frappeApi.getDocTypeMeta<{
       fields: Array<{ fieldname: string; label: string; fieldtype: string; options?: string }>;
-    }>('DocType', 'Address'),
-    getDocument<{ fields: Array<{ fieldname: string; label: string; fieldtype: string }> }>(
-      'DocType',
-      'Dynamic Link',
-    ),
+    }>('Address'),
+    frappeApi.getDocTypeMeta<{
+      fields: Array<{ fieldname: string; label: string; fieldtype: string }>;
+    }>('Dynamic Link'),
     getDocument<Record<string, unknown>>('Customer', docName),
   ]);
   const linkDoctype = dynamicMetadata.fields.find((f) =>
     ['Link DocType', 'Link Document Type'].includes(f.label),
   )?.fieldname;
   const linkName = dynamicMetadata.fields.find((f) => f.label === 'Link Name')?.fieldname;
-  const links =
+  // Dynamic Link rows cannot be listed directly without broad permissions, so the Addresses and
+  // Contacts linked to this customer are listed through a filter on their Dynamic Link rows.
+  const linkedNames = async (parentDoctype: 'Address' | 'Contact') =>
     linkDoctype && linkName
-      ? await getList<Record<string, unknown>>(
-          'Dynamic Link',
-          ['name'],
-          [
-            [linkDoctype, '=', 'Customer'],
-            [linkName, '=', docName],
-          ],
-          100,
-        )
+      ? (
+          await getList<{ name: string }>(
+            parentDoctype,
+            ['name'],
+            [
+              ['Dynamic Link', linkDoctype, '=', 'Customer'],
+              ['Dynamic Link', linkName, '=', docName],
+            ],
+            100,
+          )
+        ).map((row) => String(row.name))
       : [];
-  const detailedLinks = await Promise.all(
-    links.map((l) => getDocument<Record<string, unknown>>('Dynamic Link', String(l.name))),
-  );
-  const addressNames = [
-    ...new Set(
-      detailedLinks
-        .filter((l) => l.parenttype === 'Address')
-        .map((l) => String(l.parent))
-        .filter(Boolean),
-    ),
-  ];
+  const [addressNames, linkedContactNames] = await Promise.all([
+    linkedNames('Address'),
+    linkedNames('Contact'),
+  ]);
   const directAddressNames = addressMetadata.fields
     .filter((f) => f.fieldtype === 'Link' && f.options === 'Address')
     .map((f) => String(customerDoc[f.fieldname] ?? ''))
@@ -527,14 +545,7 @@ export async function getCustomerDetails(docName: string): Promise<CustomerOptio
       };
     }),
   );
-  const contactNames = [
-    ...new Set(
-      detailedLinks
-        .filter((l) => l.parenttype === 'Contact')
-        .map((l) => String(l.parent))
-        .filter(Boolean),
-    ),
-  ];
+  const contactNames = [...new Set(linkedContactNames.filter(Boolean))];
   const contacts = await Promise.all(
     contactNames.map((n) => getDocument<Record<string, unknown>>('Contact', n)),
   );

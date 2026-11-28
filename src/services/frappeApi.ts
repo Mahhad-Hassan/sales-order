@@ -164,43 +164,71 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-/** Active workflow per doctype, kept for the browser session. */
-const activeWorkflowCache = new Map<string, Promise<Record<string, unknown> | null>>();
+/** Form metadata per doctype, kept for the browser session. */
+const docTypeMetaCache = new Map<string, Promise<Record<string, unknown>>>();
 
-async function loadActiveWorkflow(doctype: string): Promise<Record<string, unknown> | null> {
+async function loadDocTypeMeta(doctype: string): Promise<Record<string, unknown>> {
   const response = await request<FrappeMethodResponse<unknown>>(
     '/api/method/frappe.desk.form.load.getdoctype',
     { method: 'POST', body: JSON.stringify({ doctype }) },
   );
   const docs = Array.isArray(response.docs) ? (response.docs as Array<Record<string, unknown>>) : [];
   const meta = docs.find((doc) => doc.name === doctype);
-  const workflowDocs = Array.isArray(meta?.__workflow_docs)
-    ? (meta.__workflow_docs as Array<Record<string, unknown>>)
-    : [];
-  return (
-    workflowDocs.find(
-      (doc) =>
-        (doc.doctype ?? 'Workflow') === 'Workflow' &&
-        doc.document_type === doctype &&
-        Number(doc.is_active) === 1,
-    ) ?? null
-  );
+  if (!meta) throw new Error(`Frappe did not return the ${doctype} definition.`);
+  return meta;
+}
+
+function getDocTypeMetaCached(doctype: string): Promise<Record<string, unknown>> {
+  let cached = docTypeMetaCache.get(doctype);
+  if (!cached) {
+    cached = loadDocTypeMeta(doctype);
+    docTypeMetaCache.set(doctype, cached);
+    cached.catch(() => docTypeMetaCache.delete(doctype));
+  }
+  return cached;
 }
 
 export const frappeApi = {
   /**
-   * Active workflow of a doctype, read from the doctype's form metadata the same way Frappe's
-   * desk does. Unlike listing the Workflow doctype, this only needs read access to the doctype
-   * itself. The result is cached for the browser session; reload the page to see workflow edits.
+   * A doctype's form metadata (fields, and permissions including Custom DocPerm), read the same way
+   * Frappe's desk does. Unlike reading the DocType document, this only needs read access to the
+   * doctype itself. It is cached for the browser session; reload the page to see changes.
+   */
+  async getDocTypeMeta<T>(doctype: string): Promise<T> {
+    return (await getDocTypeMetaCached(doctype)) as T;
+  },
+
+  /**
+   * Active workflow of a doctype, taken from its form metadata. Unlike listing the Workflow
+   * doctype, this only needs read access to the doctype itself. Cached like the metadata.
    */
   async getActiveWorkflow<T>(doctype: string): Promise<T | null> {
-    let cached = activeWorkflowCache.get(doctype);
-    if (!cached) {
-      cached = loadActiveWorkflow(doctype);
-      activeWorkflowCache.set(doctype, cached);
-      cached.catch(() => activeWorkflowCache.delete(doctype));
-    }
-    return (await cached) as T | null;
+    const meta = await getDocTypeMetaCached(doctype);
+    const workflowDocs = Array.isArray(meta.__workflow_docs)
+      ? (meta.__workflow_docs as Array<Record<string, unknown>>)
+      : [];
+    const workflow = workflowDocs.find(
+      (doc) =>
+        (doc.doctype ?? 'Workflow') === 'Workflow' &&
+        doc.document_type === doctype &&
+        Number(doc.is_active) === 1,
+    );
+    return (workflow as T | undefined) ?? null;
+  },
+
+  /** The logged-in user's own User Permissions, grouped by allowed doctype. */
+  async getCurrentUserPermissions(): Promise<
+    Record<string, Array<{ doc: string; applicable_for?: string | null; is_default?: number }>>
+  > {
+    const response = await request<
+      FrappeMethodResponse<
+        Record<string, Array<{ doc: string; applicable_for?: string | null; is_default?: number }>>
+      >
+    >('/api/method/frappe.core.doctype.user_permission.user_permission.get_current_user_permissions', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    return response.message ?? {};
   },
 
   async getList<T>(
