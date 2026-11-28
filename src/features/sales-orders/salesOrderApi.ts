@@ -220,19 +220,7 @@ export async function getWorkflowStyles(): Promise<Record<string, string>> {
   return Object.fromEntries(states.map((s) => [s.name, s.style?.trim() ?? '']));
 }
 export async function getActiveWorkflow(): Promise<WorkflowConfiguration | null> {
-  const workflows = await getList<
-    Pick<WorkflowConfiguration, 'name' | 'document_type' | 'workflow_state_field' | 'is_active'>
-  >(
-    'Workflow',
-    ['name', 'document_type', 'workflow_state_field', 'is_active'],
-    [
-      ['document_type', '=', 'Sales Order'],
-      ['is_active', '=', 1],
-    ],
-    100,
-  );
-  const workflow = workflows.find((w) => w.document_type === 'Sales Order' && w.is_active === 1);
-  return workflow ? getDocument<WorkflowConfiguration>('Workflow', workflow.name) : null;
+  return frappeApi.getActiveWorkflow<WorkflowConfiguration>('Sales Order');
 }
 export async function getSalesOrder(name: string) {
   return getDocument<SalesOrderRecord>('Sales Order', name);

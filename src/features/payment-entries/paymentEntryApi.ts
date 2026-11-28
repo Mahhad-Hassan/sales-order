@@ -14,11 +14,6 @@ import type {
   WorkflowTransition,
 } from './models';
 
-interface DocTypeBundleDocument {
-  name?: string;
-  __workflow_docs?: Array<WorkflowConfiguration & { doctype?: string }>;
-}
-
 interface ModeOfPaymentDocument {
   name: string;
   type?: string | null;
@@ -55,19 +50,9 @@ async function getAllPages<T>(
   }
 }
 
-/**
- * Active workflow for a doctype, read from the doctype's form metadata the same way Frappe's desk
- * does. Unlike listing the Workflow doctype, this only needs read access to the doctype itself.
- */
 async function getWorkflow(doctype: PaymentDoctype): Promise<WorkflowConfiguration | null> {
-  const response = await frappeApi.callMethodResponse<unknown>('frappe.desk.form.load.getdoctype', {
-    doctype,
-  });
-  const docs = Array.isArray(response.docs) ? (response.docs as DocTypeBundleDocument[]) : [];
-  const workflow = docs
-    .find((doc) => doc.name === doctype)
-    ?.__workflow_docs?.find((doc) => (doc.doctype ?? 'Workflow') === 'Workflow');
-  return workflow && Number(workflow.is_active) === 1 && workflow.document_type === doctype
+  const workflow = await frappeApi.getActiveWorkflow<WorkflowConfiguration>(doctype);
+  return workflow
     ? { ...workflow, states: workflow.states ?? [], transitions: workflow.transitions ?? [] }
     : null;
 }

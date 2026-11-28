@@ -164,7 +164,45 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+/** Active workflow per doctype, kept for the browser session. */
+const activeWorkflowCache = new Map<string, Promise<Record<string, unknown> | null>>();
+
+async function loadActiveWorkflow(doctype: string): Promise<Record<string, unknown> | null> {
+  const response = await request<FrappeMethodResponse<unknown>>(
+    '/api/method/frappe.desk.form.load.getdoctype',
+    { method: 'POST', body: JSON.stringify({ doctype }) },
+  );
+  const docs = Array.isArray(response.docs) ? (response.docs as Array<Record<string, unknown>>) : [];
+  const meta = docs.find((doc) => doc.name === doctype);
+  const workflowDocs = Array.isArray(meta?.__workflow_docs)
+    ? (meta.__workflow_docs as Array<Record<string, unknown>>)
+    : [];
+  return (
+    workflowDocs.find(
+      (doc) =>
+        (doc.doctype ?? 'Workflow') === 'Workflow' &&
+        doc.document_type === doctype &&
+        Number(doc.is_active) === 1,
+    ) ?? null
+  );
+}
+
 export const frappeApi = {
+  /**
+   * Active workflow of a doctype, read from the doctype's form metadata the same way Frappe's
+   * desk does. Unlike listing the Workflow doctype, this only needs read access to the doctype
+   * itself. The result is cached for the browser session; reload the page to see workflow edits.
+   */
+  async getActiveWorkflow<T>(doctype: string): Promise<T | null> {
+    let cached = activeWorkflowCache.get(doctype);
+    if (!cached) {
+      cached = loadActiveWorkflow(doctype);
+      activeWorkflowCache.set(doctype, cached);
+      cached.catch(() => activeWorkflowCache.delete(doctype));
+    }
+    return (await cached) as T | null;
+  },
+
   async getList<T>(
     doctype: string,
     fields: string[],
