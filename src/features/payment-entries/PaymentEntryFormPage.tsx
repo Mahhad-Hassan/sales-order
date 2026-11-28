@@ -1,12 +1,15 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import {
   applyWorkflowAction,
+  attachmentDownloadUrl,
+  attachPaymentFile,
   bankAccountHolder,
   bankAccountProblem,
   documentStatus,
   getEntryBankAccount,
+  getPaymentAttachments,
   getPaymentDocument,
   getRoutingBankAccount,
   getWorkflowTransitions,
@@ -19,6 +22,7 @@ import {
 import {
   paymentDestinations,
   type BankAccountMatch,
+  type PaymentAttachment,
   type PaymentDestination,
   type PaymentDoctype,
   type PaymentEntryRecord,
@@ -146,6 +150,11 @@ export function PaymentEntryFormPage({
   const [transitionsLoading, setTransitionsLoading] = useState(false);
   const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
   const [customerSearch, setCustomerSearch] = useState('');
+  const [attachments, setAttachments] = useState<PaymentAttachment[]>([]);
+  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
+  const [attaching, setAttaching] = useState(false);
+  const [attachmentError, setAttachmentError] = useState('');
+  const fileInput = useRef<HTMLInputElement>(null);
 
   const destination = values.destination;
   const doctype: PaymentDoctype | null =
@@ -193,6 +202,43 @@ export function PaymentEntryFormPage({
     setValues(valuesFromRecord(target, saved, match, loadedOptions));
   }
 
+  async function refreshAttachments(target: PaymentDoctype, savedName: string) {
+    try {
+      setAttachments(await getPaymentAttachments(target, savedName));
+    } catch (cause) {
+      setAttachmentError(`Could not load attachments: ${errorText(cause)}`);
+    }
+  }
+
+  /** Uploads files to a saved document and returns an error message for any that failed. */
+  async function uploadFiles(target: PaymentDoctype, savedName: string, files: File[]) {
+    const failed: string[] = [];
+    for (const file of files) {
+      try {
+        await attachPaymentFile(target, savedName, file);
+      } catch (cause) {
+        failed.push(`"${file.name}" (${errorText(cause)})`);
+      }
+    }
+    await refreshAttachments(target, savedName);
+    return failed.length ? `Could not attach ${failed.join(', ')}.` : '';
+  }
+
+  async function addFiles(files: File[]) {
+    if (!files.length) return;
+    setAttachmentError('');
+    if (!record || !doctype) {
+      setPendingFiles((current) => [...current, ...files]);
+      return;
+    }
+    setAttaching(true);
+    try {
+      setAttachmentError(await uploadFiles(doctype, record.name, files));
+    } finally {
+      setAttaching(false);
+    }
+  }
+
   async function refreshTransitions(target: PaymentDoctype, savedName: string) {
     setTransitionsLoading(true);
     setWorkflowError('');
@@ -225,6 +271,9 @@ export function PaymentEntryFormPage({
           setAccountMatch(null);
           setAccountError('');
           setTransitions([]);
+          setAttachments([]);
+          setPendingFiles([]);
+          setAttachmentError('');
           return;
         }
 
@@ -246,6 +295,9 @@ export function PaymentEntryFormPage({
           setOptions({ ...loaded, customers: [...loaded.customers] });
         }
         await showRecord(routeDoctype, loadedRecord, loaded);
+        if (!active) return;
+        setAttachmentError('');
+        await refreshAttachments(routeDoctype, name);
         if (!active) return;
         const recordWorkflow = loaded.workflows[routeDoctype];
         if (
@@ -440,7 +492,21 @@ export function PaymentEntryFormPage({
 
       let saved = await savePaymentDocument<PaymentRecord>(target, document, record?.name);
       let submitError = '';
-      if (workflowAction) {
+      // Files picked before the first save are attached now, before any submit or workflow
+      // action, so the payment proof is on the document when it moves on.
+      if (pendingFiles.length) {
+        const uploadError = await uploadFiles(target, saved.name, pendingFiles);
+        setPendingFiles([]);
+        if (uploadError) {
+          submitError =
+            submit || workflowAction
+              ? `Draft was saved, but it was not submitted because a file could not be attached. ${uploadError}`
+              : `Draft was saved, but a file could not be attached. ${uploadError}`;
+        }
+      }
+      if (submitError) {
+        // Leave the document as a draft so the missing file can be attached first.
+      } else if (workflowAction) {
         const action =
           existingAction ?? (await getWorkflowTransitions(target, saved.name))[0]?.action;
         if (!action)
@@ -865,6 +931,82 @@ export function PaymentEntryFormPage({
                       />
                     </Field>
                   </div>
+                </section>
+              )}
+
+              {destination && (
+                <section className={cardClass} aria-label="Attachments">
+                  <h2 className={sectionTitleClass}>Attachments</h2>
+                  {attachments.length > 0 && (
+                    <ul className="m-0 mb-3 grid list-none gap-2 p-0 text-sm">
+                      {attachments.map((attachment) => (
+                        <li key={attachment.name} className="min-w-0 break-words">
+                          <a
+                            className="font-semibold text-[#24765f] hover:text-[#195b48]"
+                            href={attachmentDownloadUrl(attachment)}
+                          >
+                            {attachment.file_name}
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {pendingFiles.length > 0 && (
+                    <ul className="m-0 mb-3 grid list-none gap-2 p-0 text-sm text-[#344a42]">
+                      {pendingFiles.map((file, index) => (
+                        <li
+                          key={`${file.name}:${index}`}
+                          className="flex min-w-0 flex-wrap items-center gap-2"
+                        >
+                          <span className="break-words">{file.name}</span>
+                          <small className="text-xs text-[#6d7d77]">
+                            Will be attached when you save.
+                          </small>
+                          <button
+                            className="text-xs font-semibold text-[#a34539] hover:underline"
+                            type="button"
+                            disabled={saving}
+                            onClick={() =>
+                              setPendingFiles((current) => current.filter((_, i) => i !== index))
+                            }
+                          >
+                            Remove
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {!attachments.length && !pendingFiles.length && (
+                    <p className="m-0 mb-3 text-sm text-[#6d7d77]">No attachments yet.</p>
+                  )}
+                  {docstatus !== 2 && (
+                    <>
+                      <input
+                        ref={fileInput}
+                        className="hidden"
+                        type="file"
+                        multiple
+                        onChange={(event) => {
+                          const files = Array.from(event.target.files ?? []);
+                          event.target.value = '';
+                          void addFiles(files);
+                        }}
+                      />
+                      <button
+                        className="text-sm font-bold text-[#24765f] hover:text-[#195b48] hover:underline disabled:opacity-60"
+                        type="button"
+                        disabled={attaching || saving}
+                        onClick={() => fileInput.current?.click()}
+                      >
+                        {attaching ? 'Attaching...' : '+ Add attachment'}
+                      </button>
+                    </>
+                  )}
+                  {attachmentError && (
+                    <p className="m-0 mt-2 text-sm text-[#a34539]" role="alert">
+                      {attachmentError}
+                    </p>
+                  )}
                 </section>
               )}
 

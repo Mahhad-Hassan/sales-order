@@ -304,6 +304,14 @@ export const frappeApi = {
     );
   },
 
+  /**
+   * Link that downloads an attached file through Frappe's permission-checked download method.
+   * Unlike the raw `/private/files/...` URL, it goes through the API proxy in production.
+   */
+  fileDownloadUrl(fileUrl: string): string {
+    return `${API_BASE_URL}/api/method/download_file?file_url=${encodeURIComponent(fileUrl)}`;
+  },
+
   async uploadFile<T>(
     file: File,
     doctype: string,

@@ -113,6 +113,12 @@ export interface PaymentListRecord {
   status: string;
 }
 
+export interface PaymentAttachment {
+  name: string;
+  file_name: string;
+  file_url: string;
+}
+
 export interface PaymentFormValues {
   destination: PaymentDestination;
   company: string;

@@ -2,6 +2,7 @@ import { frappeApi } from '../../services/frappeApi';
 import type {
   BankAccountMatch,
   BankModeOfPayment,
+  PaymentAttachment,
   PaymentCompany,
   PaymentCustomer,
   PaymentDoctype,
@@ -222,6 +223,34 @@ export function savePaymentDocument<T extends PaymentRecord>(
   return name
     ? frappeApi.updateDocument<T>(doctype, name, document)
     : frappeApi.createDocument<T>(doctype, document);
+}
+
+export function getPaymentAttachments(
+  doctype: PaymentDoctype,
+  name: string,
+): Promise<PaymentAttachment[]> {
+  return frappeApi.getList<PaymentAttachment>(
+    'File',
+    ['name', 'file_name', 'file_url'],
+    [
+      ['attached_to_doctype', '=', doctype],
+      ['attached_to_name', '=', name],
+    ],
+    500,
+  );
+}
+
+/** Attaches a file to a saved Payment Entry or Payment Routing as a private file. */
+export function attachPaymentFile(
+  doctype: PaymentDoctype,
+  name: string,
+  file: File,
+): Promise<PaymentAttachment> {
+  return frappeApi.uploadFile<PaymentAttachment>(file, doctype, name, true);
+}
+
+export function attachmentDownloadUrl(attachment: PaymentAttachment): string {
+  return frappeApi.fileDownloadUrl(attachment.file_url);
 }
 
 export function submitPaymentDocument<T extends PaymentRecord>(document: T): Promise<T> {
