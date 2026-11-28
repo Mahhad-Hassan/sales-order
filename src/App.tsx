@@ -3,6 +3,7 @@ import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-r
 import { useAuth } from './context/AuthContext';
 import { CustomerInquiryFormPage, CustomerInquiryListPage } from './features/customer-inquiries';
 import { DeliveryNoteFormPage, DeliveryNoteListPage } from './features/delivery-notes';
+import { PaymentEntryFormPage, PaymentEntryListPage } from './features/payment-entries';
 import { SalesOrderFormPage, SalesOrderListPage } from './features/sales-orders';
 import './styles/home.css';
 
@@ -208,6 +209,12 @@ function HomePage() {
           <p className="m-0 text-sm leading-6">Capture customer requirements, shipment details, and requested items.</p>
           <span className="workspace-card-link mt-5 inline-flex items-center gap-2 text-sm font-bold">Open Customer Inquiries <span aria-hidden="true">→</span></span>
         </Link>
+        <Link className="workspace-card group rounded-2xl border bg-white p-6 no-underline transition hover:-translate-y-1" to="/payment-entries">
+          <span className="workspace-card-icon workspace-card-icon-blue" aria-hidden="true">PE</span>
+          <h2 className="mt-5 mb-2 text-xl font-extrabold">Payment Entries</h2>
+          <p className="m-0 text-sm leading-6">Record customer bank payments to the company or a 3rd party.</p>
+          <span className="workspace-card-link mt-5 inline-flex items-center gap-2 text-sm font-bold">Open Payment Entries <span aria-hidden="true">→</span></span>
+        </Link>
       </main>
     </div>
   );
@@ -302,6 +309,38 @@ export function App() {
         element={
           <ProtectedRoute>
             <DeliveryNoteFormPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/payment-entries"
+        element={
+          <ProtectedRoute>
+            <PaymentEntryListPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/payment-entry/new"
+        element={
+          <ProtectedRoute>
+            <PaymentEntryFormPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/payment-entry/:name"
+        element={
+          <ProtectedRoute>
+            <PaymentEntryFormPage doctype="Payment Entry" />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/payment-routing/:name"
+        element={
+          <ProtectedRoute>
+            <PaymentEntryFormPage doctype="Payment Routing" />
           </ProtectedRoute>
         }
       />

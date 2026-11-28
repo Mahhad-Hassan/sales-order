@@ -1,0 +1,998 @@
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useAuth } from '../../context/AuthContext';
+import {
+  applyWorkflowAction,
+  bankAccountHolder,
+  bankAccountProblem,
+  documentStatus,
+  getEntryBankAccount,
+  getPaymentDocument,
+  getRoutingBankAccount,
+  getWorkflowTransitions,
+  loadPaymentOptions,
+  lookupBankAccount,
+  paymentPath,
+  savePaymentDocument,
+  submitPaymentDocument,
+} from './paymentEntryApi';
+import {
+  paymentDestinations,
+  type BankAccountMatch,
+  type PaymentDestination,
+  type PaymentDoctype,
+  type PaymentEntryRecord,
+  type PaymentFormValues,
+  type PaymentOptions,
+  type PaymentRecord,
+  type PaymentRoutingRecord,
+  type WorkflowTransition,
+} from './models';
+
+const cardClass = 'rounded-2xl border border-[#e3eae6] bg-white p-5 shadow-sm sm:p-6';
+const fieldClass = 'form-field flex min-w-0 flex-col gap-1.5 text-sm font-semibold text-[#344a42]';
+const inputClass =
+  'form-input min-h-11 w-full rounded-[10px] border border-[#d6e0da] bg-white px-3 text-sm font-normal text-[#263b34] outline-none focus:border-[#24765f] focus:ring-2 focus:ring-[#24765f]/20 disabled:cursor-not-allowed disabled:bg-[#f3f5f3] disabled:text-[#6d7d77]';
+const sectionTitleClass =
+  'm-0 mb-4 flex items-center gap-2 text-lg font-extrabold text-[#14332b] before:h-5 before:w-1 before:rounded-full before:bg-[#24765f] before:content-[""]';
+
+const today = () => {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+};
+
+function emptyForm(): PaymentFormValues {
+  return {
+    destination: '',
+    company: '',
+    customer: '',
+    customerName: '',
+    modeOfPayment: '',
+    accountNo: '',
+    amount: '',
+    referenceNo: '',
+    referenceDate: today(),
+  };
+}
+
+function doctypeFor(destination: Exclude<PaymentDestination, ''>): PaymentDoctype {
+  return destination === 'company' ? 'Payment Entry' : 'Payment Routing';
+}
+
+function accountNumberOf(match: BankAccountMatch | null): string {
+  return match?.bank_account_no || match?.iban || '';
+}
+
+function valuesFromRecord(
+  doctype: PaymentDoctype,
+  record: PaymentRecord,
+  match: BankAccountMatch | null,
+  options: PaymentOptions | null,
+): PaymentFormValues {
+  const customerName = (customer: string) =>
+    options?.customers.find((option) => option.name === customer)?.customer_name || customer;
+  if (doctype === 'Payment Entry') {
+    const entry = record as PaymentEntryRecord;
+    return {
+      destination: 'company',
+      company: entry.company,
+      customer: entry.party,
+      customerName: entry.party_name || customerName(entry.party),
+      modeOfPayment: entry.mode_of_payment ?? '',
+      accountNo: accountNumberOf(match),
+      amount: entry.paid_amount == null ? '' : String(entry.paid_amount),
+      referenceNo: entry.reference_no ?? '',
+      referenceDate: entry.reference_date ?? '',
+    };
+  }
+  const routing = record as PaymentRoutingRecord;
+  return {
+    destination: 'third-party',
+    company: routing.company,
+    customer: routing.party_1 ?? '',
+    customerName: customerName(routing.party_1 ?? ''),
+    modeOfPayment: routing.mode_of_payment ?? '',
+    accountNo: accountNumberOf(match),
+    amount: routing.paid_amount_1 == null ? '' : String(routing.paid_amount_1),
+    referenceNo: routing.reference_no_1 ?? '',
+    referenceDate: routing.reference_date_1 ?? '',
+  };
+}
+
+function Field({
+  label,
+  children,
+  className = '',
+}: {
+  label: string;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <label className={`${fieldClass} ${className}`}>
+      <span>{label}</span>
+      {children}
+    </label>
+  );
+}
+
+function errorText(cause: unknown): string {
+  return cause instanceof Error ? cause.message : 'Unexpected Frappe error.';
+}
+
+export function PaymentEntryFormPage({
+  doctype: routeDoctype = 'Payment Entry',
+}: {
+  doctype?: PaymentDoctype;
+}) {
+  const { name: routeName = '' } = useParams();
+  const name = routeName === 'new' ? '' : routeName;
+  const { currentUser, logout } = useAuth();
+  const navigate = useNavigate();
+  const [options, setOptions] = useState<PaymentOptions | null>(null);
+  const [values, setValues] = useState<PaymentFormValues>(emptyForm);
+  const [record, setRecord] = useState<PaymentRecord | null>(null);
+  const [recordDoctype, setRecordDoctype] = useState<PaymentDoctype | null>(null);
+  const [accountMatch, setAccountMatch] = useState<BankAccountMatch | null>(null);
+  const [accountChecking, setAccountChecking] = useState(false);
+  const [accountError, setAccountError] = useState('');
+  const [loadingOptions, setLoadingOptions] = useState(true);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const [workflowError, setWorkflowError] = useState('');
+  const [transitions, setTransitions] = useState<WorkflowTransition[]>([]);
+  const [transitionsLoading, setTransitionsLoading] = useState(false);
+  const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
+  const [customerSearch, setCustomerSearch] = useState('');
+
+  const destination = values.destination;
+  const doctype: PaymentDoctype | null =
+    recordDoctype ?? (destination ? doctypeFor(destination) : null);
+  const workflow = doctype ? (options?.workflows[doctype] ?? null) : null;
+  const workflowActive = Boolean(
+    workflow && Number(workflow.is_active) === 1 && workflow.workflow_state_field.trim(),
+  );
+  const docstatus = record?.docstatus ?? 0;
+  const isReadOnly = Boolean(record && docstatus !== 0);
+
+  const modeChoices = useMemo(() => {
+    const available = (options?.modesOfPayment ?? [])
+      .filter((mode) => Boolean(mode.defaultAccounts[values.company]))
+      .map((mode) => mode.name);
+    return values.modeOfPayment && !available.includes(values.modeOfPayment)
+      ? [values.modeOfPayment, ...available]
+      : available;
+  }, [options?.modesOfPayment, values.company, values.modeOfPayment]);
+  const filteredCustomers = useMemo(() => {
+    const query = customerSearch.trim().toLocaleLowerCase();
+    return (options?.customers ?? []).filter((customer) => {
+      const customerName = customer.customer_name || customer.name;
+      return (
+        !query ||
+        customerName.toLocaleLowerCase().includes(query) ||
+        customer.name.toLocaleLowerCase().includes(query)
+      );
+    });
+  }, [customerSearch, options?.customers]);
+
+  async function showRecord(
+    target: PaymentDoctype,
+    saved: PaymentRecord,
+    loadedOptions: PaymentOptions | null,
+  ) {
+    const match =
+      target === 'Payment Entry'
+        ? await getEntryBankAccount(saved as PaymentEntryRecord)
+        : await getRoutingBankAccount(saved as PaymentRoutingRecord);
+    setRecord(saved);
+    setRecordDoctype(target);
+    setAccountMatch(match);
+    setAccountError('');
+    setValues(valuesFromRecord(target, saved, match, loadedOptions));
+  }
+
+  async function refreshTransitions(target: PaymentDoctype, savedName: string) {
+    setTransitionsLoading(true);
+    setWorkflowError('');
+    try {
+      setTransitions(await getWorkflowTransitions(target, savedName));
+    } catch (cause) {
+      setWorkflowError(`Could not load workflow actions: ${errorText(cause)}`);
+    } finally {
+      setTransitionsLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    async function initialize() {
+      setLoadingOptions(true);
+      setError('');
+      setMessage('');
+      try {
+        const loaded = await loadPaymentOptions();
+        if (!active) return;
+        setOptions(loaded);
+        if (!name) {
+          setValues({
+            ...emptyForm(),
+            company: loaded.companies.length === 1 ? loaded.companies[0].name : '',
+          });
+          setRecord(null);
+          setRecordDoctype(null);
+          setAccountMatch(null);
+          setAccountError('');
+          setTransitions([]);
+          return;
+        }
+
+        setLoading(true);
+        const loadedRecord = await getPaymentDocument<PaymentRecord>(routeDoctype, name);
+        if (!active) return;
+        const customer =
+          routeDoctype === 'Payment Entry'
+            ? (loadedRecord as PaymentEntryRecord).party
+            : ((loadedRecord as PaymentRoutingRecord).party_1 ?? '');
+        if (customer && !loaded.customers.some((option) => option.name === customer)) {
+          loaded.customers.push({
+            name: customer,
+            customer_name:
+              routeDoctype === 'Payment Entry'
+                ? (loadedRecord as PaymentEntryRecord).party_name
+                : customer,
+          });
+          setOptions({ ...loaded, customers: [...loaded.customers] });
+        }
+        await showRecord(routeDoctype, loadedRecord, loaded);
+        if (!active) return;
+        const recordWorkflow = loaded.workflows[routeDoctype];
+        if (
+          recordWorkflow &&
+          Number(recordWorkflow.is_active) === 1 &&
+          recordWorkflow.workflow_state_field.trim() &&
+          Number(loadedRecord.docstatus) !== 2
+        ) {
+          await refreshTransitions(routeDoctype, name);
+        } else {
+          setTransitions([]);
+        }
+      } catch (cause) {
+        if (active)
+          setError(
+            `Could not load ${name ? `${routeDoctype} ${name}` : 'Payment Entry options'}: ${errorText(cause)}`,
+          );
+      } finally {
+        if (active) {
+          setLoadingOptions(false);
+          setLoading(false);
+        }
+      }
+    }
+    void initialize();
+    return () => {
+      active = false;
+    };
+    // showRecord and refreshTransitions only use state setters and their arguments.
+  }, [name, routeDoctype]);
+
+  function setField<K extends keyof PaymentFormValues>(field: K, value: PaymentFormValues[K]) {
+    setValues((current) => ({ ...current, [field]: value }));
+  }
+
+  function setDestination(value: PaymentDestination) {
+    setValues((current) => ({ ...current, destination: value, accountNo: '' }));
+    setAccountMatch(null);
+    setAccountError('');
+    setError('');
+    setMessage('');
+  }
+
+  function setCompany(value: string) {
+    setValues((current) => ({ ...current, company: value, modeOfPayment: '' }));
+    setAccountMatch(null);
+    setAccountError('');
+  }
+
+  function setAccountNo(value: string) {
+    setField('accountNo', value);
+    setAccountMatch(null);
+    setAccountError('');
+  }
+
+  function selectCustomer(customer: { name: string; customer_name?: string | null }) {
+    setValues((current) => ({
+      ...current,
+      customer: customer.name,
+      customerName: customer.customer_name || customer.name,
+    }));
+    setCustomerDropdownOpen(false);
+    setCustomerSearch('');
+  }
+
+  /** Looks up the entered account number and checks it fits the chosen destination. */
+  async function checkAccount(): Promise<BankAccountMatch | null> {
+    if (!destination) return null;
+    const accountNo = values.accountNo.trim();
+    if (
+      accountMatch &&
+      (accountMatch.bank_account_no === accountNo || accountMatch.iban === accountNo)
+    ) {
+      return accountMatch;
+    }
+    setAccountMatch(null);
+    setAccountError('');
+    if (!accountNo) return null;
+    setAccountChecking(true);
+    try {
+      const match = await lookupBankAccount(accountNo);
+      const problem = bankAccountProblem(match, destination, values.company);
+      if (problem) {
+        setAccountError(problem);
+        return null;
+      }
+      setAccountMatch(match);
+      return match;
+    } catch (cause) {
+      setAccountError(errorText(cause));
+      return null;
+    } finally {
+      setAccountChecking(false);
+    }
+  }
+
+  async function completeSave(submit: boolean, workflowAction = false, existingAction?: string) {
+    if (loadingOptions || loading || saving || isReadOnly) return;
+    setError('');
+    setMessage('');
+    if (!destination) {
+      setError('Select where the payment was made: Payment to Company or Payment to 3rd Party.');
+      return;
+    }
+    const target = doctypeFor(destination);
+    const requiredMissing =
+      !values.company ||
+      !values.customer ||
+      !values.modeOfPayment ||
+      !values.accountNo.trim() ||
+      !values.amount.trim() ||
+      !values.referenceNo.trim() ||
+      !values.referenceDate;
+    if (requiredMissing) {
+      setError(
+        'Complete the required customer, mode of payment, account number, amount, reference no, and reference date fields.',
+      );
+      return;
+    }
+    const amount = Number(values.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setError('Enter an amount greater than zero.');
+      return;
+    }
+    const mode = options?.modesOfPayment.find((option) => option.name === values.modeOfPayment);
+    const modeAccount = mode?.defaultAccounts[values.company];
+    if (!mode || !modeAccount) {
+      setError(`Select a bank mode of payment that is set up for ${values.company}.`);
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const match = await checkAccount();
+      if (!match) {
+        setError('Enter a valid account number before saving.');
+        return;
+      }
+      const referenceNo = values.referenceNo.trim();
+      const postingDate = (record?.posting_date as string | undefined) || today();
+      // Hidden values are filled in here or left empty for the backend to fill. Accounts the
+      // backend derives are sent empty so it recomputes them when a draft is changed.
+      const document: Record<string, unknown> =
+        target === 'Payment Entry'
+          ? {
+              doctype: target,
+              company: values.company,
+              posting_date: postingDate,
+              payment_type: 'Receive',
+              party_type: 'Customer',
+              party: values.customer,
+              mode_of_payment: mode.name,
+              bank_account: match.name,
+              paid_from: null,
+              paid_to: match.account,
+              paid_amount: amount,
+              received_amount: amount,
+              reference_no: referenceNo,
+              reference_date: values.referenceDate,
+            }
+          : {
+              doctype: target,
+              company: values.company,
+              posting_date: postingDate,
+              mode_of_payment: mode.name,
+              // Payment Routing looks up this account using the user's default company, not the
+              // document's, so it is sent from the Mode of Payment for the selected company.
+              account_no: modeAccount,
+              payment_type_1: 'Receive',
+              party_type_1: 'Customer',
+              party_1: values.customer,
+              payment_type_2: 'Pay',
+              party_type_2: match.party_type,
+              party_2: match.party,
+              paid_amount_1: amount,
+              paid_amount_2: amount,
+              received_amount_1: null,
+              received_amount_2: null,
+              exchange_rate_1: null,
+              exchange_rate_2: null,
+              base_amount_1: null,
+              base_amount_2: null,
+              payment_account_1: null,
+              payment_account_2: null,
+              paid_account_currency_1: null,
+              paid_account_currency_2: null,
+              reference_no_1: referenceNo,
+              reference_date_1: values.referenceDate,
+              reference_no_2: referenceNo,
+              reference_date_2: values.referenceDate,
+            };
+
+      let saved = await savePaymentDocument<PaymentRecord>(target, document, record?.name);
+      let submitError = '';
+      if (workflowAction) {
+        const action =
+          existingAction ?? (await getWorkflowTransitions(target, saved.name))[0]?.action;
+        if (!action)
+          throw new Error(`No workflow action is currently available for this ${target}.`);
+        try {
+          saved = await applyWorkflowAction<PaymentRecord>(target, saved.name, action);
+        } catch (cause) {
+          saved = await getPaymentDocument<PaymentRecord>(target, saved.name);
+          submitError = `Draft was saved, but its workflow action could not be applied: ${errorText(cause)}`;
+        }
+      } else if (submit) {
+        try {
+          saved = await submitPaymentDocument(saved);
+        } catch (cause) {
+          saved = await getPaymentDocument<PaymentRecord>(target, saved.name);
+          submitError = `Draft was saved, but Frappe could not submit it: ${errorText(cause)}`;
+        }
+      }
+      await showRecord(target, saved, options);
+      setError(submitError);
+      setMessage(
+        submitError
+          ? `${target} ${saved.name} remains a draft.`
+          : submit
+            ? `${target} ${saved.name} submitted successfully.`
+            : workflowAction
+              ? `${target} ${saved.name} workflow action completed.`
+              : `${target} ${saved.name} saved successfully.`,
+      );
+      const savedPath = paymentPath({ doctype: target, name: saved.name });
+      if (saved.name !== name || target !== routeDoctype)
+        void navigate(savedPath, { replace: true });
+      if (workflowActive && saved.docstatus !== 2) await refreshTransitions(target, saved.name);
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function runWorkflowAction(action: string) {
+    if (!record || !doctype || saving) return;
+    setSaving(true);
+    setError('');
+    setMessage('');
+    setWorkflowError('');
+    try {
+      const updated = await applyWorkflowAction<PaymentRecord>(doctype, record.name, action);
+      await showRecord(doctype, updated, options);
+      setMessage(`${doctype} ${updated.name}: ${action} completed.`);
+      await refreshTransitions(doctype, updated.name);
+    } catch (cause) {
+      setWorkflowError(`Could not apply workflow action: ${errorText(cause)}`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function signOut() {
+    await logout();
+    void navigate('/login', { replace: true });
+  }
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void completeSave(false);
+  }
+
+  const statusLabel = record ? documentStatus(record, workflow) : 'New';
+  const routing = recordDoctype === 'Payment Routing' ? (record as PaymentRoutingRecord) : null;
+  const linkedEntries = [routing?.payment_entry_1, routing?.payment_entry_2].filter(
+    (entry): entry is string => Boolean(entry),
+  );
+  const destinationLabel =
+    paymentDestinations.find((option) => option.value === destination)?.label ?? '';
+  const pageTitle = name || 'New Payment Entry';
+
+  return (
+    <div className="min-h-screen bg-[#eef1eb]">
+      <header className="relative flex min-h-[72px] flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-[#d6e0da] bg-white px-[clamp(20px,5vw,76px)] py-2 max-[580px]:px-3">
+        <Link
+          className="inline-flex items-center gap-3 text-[#14332b] no-underline"
+          to="/home"
+          aria-label="Home"
+        >
+          <span
+            className="flex h-10 w-10 items-center justify-center rounded-full bg-[#24765f] text-sm font-extrabold text-white"
+            aria-hidden="true"
+          >
+            AV
+          </span>
+          <span className="text-left">
+            <strong className="block text-[18px] font-extrabold leading-tight">AGROVISIONS</strong>
+            <small className="mt-1 block text-xs text-[#6d7d77]">Payment Entry Management</small>
+          </span>
+        </Link>
+        <div className="flex shrink-0 items-center gap-3 max-[380px]:gap-1.5">
+          <span className="text-sm font-semibold text-[#24765f] max-[580px]:hidden">
+            {currentUser}
+          </span>
+          <Link
+            className="rounded-lg border border-[#d6e0da] bg-white px-3 py-1 text-sm font-bold text-[#24765f] no-underline hover:bg-[#f3f8f5] max-[380px]:px-2 max-[380px]:text-xs"
+            to="/home"
+          >
+            Home
+          </Link>
+          <button
+            className="rounded-lg border border-[#e0e8e4] bg-white px-3 py-1 text-sm font-bold text-[#a34539] hover:bg-[#fff7f6] max-[380px]:px-2 max-[380px]:text-xs"
+            type="button"
+            onClick={() => void signOut()}
+          >
+            Sign out
+          </button>
+        </div>
+      </header>
+
+      <section className="bg-[linear-gradient(120deg,#14332b,#24765f)] px-[clamp(20px,5vw,76px)] pt-7 pb-[76px] text-white max-[700px]:px-4 max-[700px]:pt-6 max-[700px]:pb-[68px]">
+        <div className="mx-auto w-full max-w-[1200px]">
+          <p className="m-0 text-[13px] text-white/75">
+            <Link className="text-white/75 no-underline hover:text-white" to="/home">
+              Home
+            </Link>
+            <span className="px-1" aria-hidden="true">
+              ›
+            </span>
+            <Link className="text-white/75 no-underline hover:text-white" to="/payment-entries">
+              Payment Entries
+            </Link>
+            <span className="px-1" aria-hidden="true">
+              ›
+            </span>
+            {name || 'New'}
+          </p>
+          <div className="mt-2 flex flex-wrap items-end justify-between gap-4">
+            <div>
+              <h1 className="m-0 text-[clamp(28px,4vw,36px)] font-extrabold leading-tight">
+                {pageTitle}
+              </h1>
+              <p className="mt-2 mb-0 text-sm text-white/80">
+                {destinationLabel
+                  ? `${destinationLabel} · ${doctype}`
+                  : 'Record a customer bank payment.'}
+              </p>
+            </div>
+            {record && (
+              <span
+                className="rounded-full bg-white/15 px-4 py-2 text-sm font-semibold"
+                aria-live="polite"
+              >
+                {statusLabel}
+              </span>
+            )}
+          </div>
+        </div>
+      </section>
+
+      <main className="w-full px-4 pb-8 max-[580px]:px-3">
+        <section className="mx-auto -mt-12 w-full max-w-[1200px]">
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#e3eae6] bg-white p-4 shadow-sm">
+            <Link
+              className="inline-flex min-h-[42px] items-center rounded-[10px] border border-[#d6e0da] px-[13px] py-2 text-sm font-semibold text-[#24765f] no-underline hover:bg-[#f3f8f5]"
+              to="/payment-entries"
+            >
+              ← Back to Payment Entries
+            </Link>
+            {record && doctype && (
+              <span className="text-sm text-[#6d7d77]">
+                {doctype} {record.name} · Status: {statusLabel}
+              </span>
+            )}
+          </div>
+
+          {loadingOptions || loading ? (
+            <p
+              className="rounded-xl border border-dashed border-[#d6e0da] bg-white p-5 text-center text-sm text-[#6d7d77]"
+              role="status"
+            >
+              {loadingOptions ? 'Loading Payment Entry options...' : 'Loading Payment Entry...'}
+            </p>
+          ) : !options ? (
+            <div
+              className="rounded-xl border border-[#f1d4d0] bg-[#fff7f6] p-4 text-sm text-[#a34539]"
+              role="alert"
+            >
+              <p className="m-0">{error || 'Could not load Payment Entry options.'}</p>
+              <button
+                className="mt-3 rounded-lg border border-[#e8bdb7] bg-white px-3 py-2 font-bold"
+                type="button"
+                onClick={() => window.location.reload()}
+              >
+                Try again
+              </button>
+            </div>
+          ) : (
+            <form className="grid gap-5" onSubmit={handleSubmit} noValidate>
+              <section className={cardClass} aria-label="Payment destination">
+                <h2 className={sectionTitleClass}>Payment Destination</h2>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <Field label="Payment Destination *">
+                    <select
+                      className={inputClass}
+                      value={destination}
+                      disabled={Boolean(record)}
+                      aria-invalid={!destination}
+                      onChange={(event) => setDestination(event.target.value as PaymentDestination)}
+                    >
+                      <option value="" />
+                      {paymentDestinations.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                    {!destination ? (
+                      <small className="text-xs font-normal text-[#a34539]">Required field</small>
+                    ) : (
+                      <small className="text-xs font-normal text-[#6d7d77]">
+                        {destination === 'company'
+                          ? 'The customer paid into a company bank account.'
+                          : "The customer paid into a 3rd party's bank account."}
+                      </small>
+                    )}
+                  </Field>
+                  {options.companies.length > 1 && (
+                    <Field label="Company *">
+                      <select
+                        className={inputClass}
+                        value={values.company}
+                        disabled={isReadOnly || Boolean(record)}
+                        onChange={(event) => setCompany(event.target.value)}
+                      >
+                        <option value="">Select company...</option>
+                        {options.companies.map((company) => (
+                          <option key={company.name} value={company.name}>
+                            {company.name}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                  )}
+                </div>
+              </section>
+
+              {destination && (
+                <section className={cardClass} aria-label="Payment details">
+                  <h2 className={sectionTitleClass}>Payment Details</h2>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    <Field label="Customer *">
+                      <div className="relative">
+                        <button
+                          className={`${inputClass} relative flex items-center justify-between text-left`}
+                          type="button"
+                          aria-haspopup="listbox"
+                          aria-expanded={customerDropdownOpen}
+                          aria-invalid={!values.customer}
+                          disabled={isReadOnly}
+                          onClick={() => {
+                            setCustomerDropdownOpen((open) => !open);
+                            setCustomerSearch('');
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Escape') setCustomerDropdownOpen(false);
+                          }}
+                        >
+                          <span className="truncate">
+                            {values.customer
+                              ? values.customerName || values.customer
+                              : 'Select customer...'}
+                          </span>
+                          <span
+                            aria-hidden="true"
+                            className="ml-3 border-x-[5px] border-x-transparent border-t-[6px] border-t-current"
+                          />
+                        </button>
+                        {customerDropdownOpen && (
+                          <div
+                            className="absolute top-[calc(100%+6px)] right-0 left-0 z-20 max-h-80 overflow-hidden rounded-xl border border-[#d6e0da] bg-white shadow-xl"
+                            role="region"
+                            aria-label="Customer search"
+                          >
+                            <input
+                              className="w-full border-0 border-b border-[#d6e0da] bg-white px-3 py-2 text-sm outline-none"
+                              type="search"
+                              autoFocus
+                              placeholder="Search customers"
+                              aria-label="Search customers"
+                              value={customerSearch}
+                              onChange={(event) => setCustomerSearch(event.target.value)}
+                            />
+                            <div
+                              className="max-h-64 overflow-y-auto"
+                              role="listbox"
+                              aria-label="Customer options"
+                            >
+                              {filteredCustomers.length ? (
+                                filteredCustomers.map((customer) => (
+                                  <button
+                                    className="block w-full border-0 bg-white px-3 py-2 text-left text-sm hover:bg-[#f3f8f5]"
+                                    key={customer.name}
+                                    type="button"
+                                    role="option"
+                                    aria-selected={values.customer === customer.name}
+                                    onClick={() => selectCustomer(customer)}
+                                  >
+                                    {customer.customer_name || customer.name}
+                                  </button>
+                                ))
+                              ) : (
+                                <p className="m-0 px-3 py-3 text-sm text-[#6d7d77]" role="status">
+                                  No matching customers.
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                      {!values.customer && (
+                        <small className="text-xs font-normal text-[#a34539]">Required field</small>
+                      )}
+                    </Field>
+
+                    <Field label="Mode of Payment *">
+                      <select
+                        className={inputClass}
+                        value={values.modeOfPayment}
+                        disabled={isReadOnly}
+                        aria-invalid={!values.modeOfPayment}
+                        onChange={(event) => setField('modeOfPayment', event.target.value)}
+                      >
+                        <option value="">Select mode of payment...</option>
+                        {modeChoices.map((mode) => (
+                          <option key={mode} value={mode}>
+                            {mode}
+                          </option>
+                        ))}
+                      </select>
+                      {!isReadOnly && !modeChoices.length && (
+                        <small className="text-xs font-normal text-[#a34539]">
+                          No bank mode of payment is set up for {values.company || 'this company'}.
+                        </small>
+                      )}
+                    </Field>
+
+                    <Field
+                      label={
+                        destination === 'company'
+                          ? 'Company Account Number *'
+                          : 'Paid Into Account Number *'
+                      }
+                    >
+                      <input
+                        className={inputClass}
+                        value={values.accountNo}
+                        disabled={isReadOnly}
+                        inputMode="numeric"
+                        autoComplete="off"
+                        aria-invalid={Boolean(accountError) || !values.accountNo.trim()}
+                        placeholder="Enter account number"
+                        onChange={(event) => setAccountNo(event.target.value)}
+                        onBlur={() => void checkAccount()}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') {
+                            event.preventDefault();
+                            void checkAccount();
+                          }
+                        }}
+                      />
+                      {accountChecking ? (
+                        <small className="text-xs font-normal text-[#6d7d77]" role="status">
+                          Checking account number...
+                        </small>
+                      ) : accountError ? (
+                        <small className="text-xs font-normal text-[#a34539]" role="alert">
+                          {accountError}
+                        </small>
+                      ) : accountMatch ? (
+                        <small className="text-xs font-semibold text-[#24765f]" role="status">
+                          ✓ {bankAccountHolder(accountMatch)}
+                        </small>
+                      ) : (
+                        !values.accountNo.trim() && (
+                          <small className="text-xs font-normal text-[#a34539]">
+                            Required field
+                          </small>
+                        )
+                      )}
+                    </Field>
+
+                    <Field label="Amount *">
+                      <input
+                        className={inputClass}
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        inputMode="decimal"
+                        value={values.amount}
+                        disabled={isReadOnly}
+                        aria-invalid={!values.amount.trim()}
+                        onChange={(event) => setField('amount', event.target.value)}
+                      />
+                    </Field>
+
+                    <Field label="Reference No *">
+                      <input
+                        className={inputClass}
+                        value={values.referenceNo}
+                        disabled={isReadOnly}
+                        aria-invalid={!values.referenceNo.trim()}
+                        placeholder="Cheque or transaction reference"
+                        onChange={(event) => setField('referenceNo', event.target.value)}
+                      />
+                    </Field>
+
+                    <Field label="Reference Date *">
+                      <input
+                        className={inputClass}
+                        type="date"
+                        value={values.referenceDate}
+                        disabled={isReadOnly}
+                        aria-invalid={!values.referenceDate}
+                        onChange={(event) => setField('referenceDate', event.target.value)}
+                      />
+                    </Field>
+                  </div>
+                </section>
+              )}
+
+              {linkedEntries.length > 0 && (
+                <section className={cardClass} aria-label="Linked payment entries">
+                  <h2 className={sectionTitleClass}>Linked Payment Entries</h2>
+                  <dl className="m-0 grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
+                    {linkedEntries.map((entry, index) => (
+                      <Info key={entry} label={`Payment Entry ${index + 1}`} value={entry} />
+                    ))}
+                  </dl>
+                </section>
+              )}
+
+              {message && (
+                <p
+                  className="m-0 rounded-xl border border-[#b9dccf] bg-[#e6f3ee] px-4 py-3 text-sm font-semibold text-[#24765f]"
+                  role="status"
+                >
+                  {message}
+                </p>
+              )}
+              {error && (
+                <p
+                  className="m-0 rounded-xl border border-[#f1d4d0] bg-[#fff7f6] px-4 py-3 text-sm text-[#a34539]"
+                  role="alert"
+                >
+                  {error}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center justify-center gap-3 rounded-2xl border border-[#e3eae6] bg-white p-4 shadow-sm">
+                {workflowActive ? (
+                  <>
+                    {!isReadOnly && (
+                      <button
+                        className="min-h-11 rounded-[10px] border border-[#d6e0da] px-5 py-2 text-sm font-bold text-[#24765f] disabled:opacity-60"
+                        type="submit"
+                        disabled={saving}
+                      >
+                        {saving ? 'Saving...' : 'Save Draft'}
+                      </button>
+                    )}
+                    {transitionsLoading ? (
+                      <button
+                        className="min-h-11 rounded-xl bg-[#24765f] px-5 py-2 text-sm font-bold text-white disabled:opacity-60"
+                        type="button"
+                        disabled
+                      >
+                        Loading workflow...
+                      </button>
+                    ) : transitions.length ? (
+                      transitions.map((transition) => (
+                        <button
+                          className="min-h-11 rounded-xl bg-[#24765f] px-5 py-2 text-sm font-bold text-white hover:bg-[#195b48] disabled:opacity-60"
+                          key={`${transition.action}:${transition.next_state}`}
+                          type="button"
+                          disabled={saving}
+                          onClick={() =>
+                            isReadOnly
+                              ? void runWorkflowAction(transition.action)
+                              : void completeSave(false, true, transition.action)
+                          }
+                        >
+                          {saving ? 'Applying...' : transition.action}
+                        </button>
+                      ))
+                    ) : !record ? (
+                      <button
+                        className="min-h-11 rounded-xl bg-[#24765f] px-5 py-2 text-sm font-bold text-white disabled:opacity-60"
+                        type="button"
+                        disabled={saving}
+                        onClick={() => void completeSave(false, true)}
+                      >
+                        {saving ? 'Saving...' : 'Save & Continue'}
+                      </button>
+                    ) : (
+                      !workflowError && (
+                        <p className="m-0 text-sm text-[#6d7d77]" role="status">
+                          No workflow actions are currently available.
+                        </p>
+                      )
+                    )}
+                  </>
+                ) : docstatus === 0 ? (
+                  <>
+                    <button
+                      className="min-h-11 rounded-[10px] border border-[#d6e0da] px-5 py-2 text-sm font-bold text-[#24765f] disabled:opacity-60"
+                      type="submit"
+                      disabled={saving}
+                    >
+                      {saving ? 'Saving...' : 'Save Draft'}
+                    </button>
+                    <button
+                      className="min-h-11 rounded-xl bg-[#24765f] px-5 text-sm font-bold text-white hover:bg-[#195b48] disabled:opacity-60"
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void completeSave(true)}
+                    >
+                      {saving ? 'Submitting...' : 'Submit Payment'}
+                    </button>
+                  </>
+                ) : (
+                  <p className="m-0 text-sm text-[#6d7d77]" role="status">
+                    This {doctype ?? 'payment'} is {statusLabel.toLocaleLowerCase()}.
+                  </p>
+                )}
+                {workflowError && (
+                  <p className="m-0 w-full text-sm text-[#8b3c2c]" role="alert">
+                    {workflowError}
+                  </p>
+                )}
+              </div>
+            </form>
+          )}
+        </section>
+      </main>
+    </div>
+  );
+}
+
+function Info({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-xs font-bold text-[#6d7d77]">{label}</dt>
+      <dd className="m-0 break-words text-[#344a42]">{value || '—'}</dd>
+    </div>
+  );
+}
+
+export default PaymentEntryFormPage;
