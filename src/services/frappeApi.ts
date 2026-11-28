@@ -28,6 +28,68 @@ export class FrappeRequestError extends Error {
   }
 }
 
+function plainText(value: string): string {
+  const text =
+    typeof DOMParser === 'undefined'
+      ? value.replace(/<[^>]*>/g, ' ')
+      : (new DOMParser().parseFromString(value, 'text/html').body.textContent ?? '');
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Extracts the user-facing message from a Frappe error response body: the `frappe.throw`
+ * messages in `_server_messages`, else `message`, else the text of `exception` without its
+ * exception class. Tracebacks (`exc`) are never used.
+ */
+function serverErrorMessage(body: unknown): string {
+  if (!body || typeof body !== 'object') return '';
+  const response = body as Record<string, unknown>;
+  const messages: string[] = [];
+
+  if (typeof response._server_messages === 'string') {
+    try {
+      const entries: unknown = JSON.parse(response._server_messages);
+      for (const entry of Array.isArray(entries) ? entries : [entries]) {
+        let parsed: unknown = entry;
+        if (typeof entry === 'string') {
+          try {
+            parsed = JSON.parse(entry);
+          } catch {
+            parsed = entry;
+          }
+        }
+        const message =
+          typeof parsed === 'string'
+            ? parsed
+            : parsed && typeof parsed === 'object' && 'message' in parsed
+              ? String((parsed as { message: unknown }).message ?? '')
+              : '';
+        const text = plainText(message);
+        if (text && !messages.includes(text)) messages.push(text);
+      }
+    } catch {
+      // Ignore malformed server messages and fall back to the other fields.
+    }
+  }
+  if (messages.length) return messages.join(' ');
+
+  if (typeof response.message === 'string' && response.message.trim()) {
+    return plainText(response.message);
+  }
+  if (typeof response.exception === 'string' && response.exception.trim()) {
+    return plainText(response.exception.replace(/^[\w.]+(Error|Exception)\s*:\s*/, ''));
+  }
+  return '';
+}
+
+async function readServerErrorMessage(response: Response): Promise<string> {
+  try {
+    return serverErrorMessage(JSON.parse(await response.text()));
+  } catch {
+    return '';
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
@@ -73,16 +135,27 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       }
       throw new FrappeRequestError('Sign-in is required or the session has expired.', response.status);
     }
+    const serverMessage = await readServerErrorMessage(response);
     if (response.status === 403) {
-      throw new FrappeRequestError('Your account does not have permission for this action.', response.status);
-    }
-    if (response.status >= 500) {
       throw new FrappeRequestError(
-        `Server error (HTTP ${response.status}). Please try again later or contact your system administrator.`,
+        serverMessage
+          ? `Your account does not have permission for this action: ${serverMessage}`
+          : 'Your account does not have permission for this action.',
         response.status,
       );
     }
-    throw new FrappeRequestError(`Request failed (HTTP ${response.status}).`, response.status);
+    if (response.status >= 500) {
+      throw new FrappeRequestError(
+        serverMessage
+          ? `Server error (HTTP ${response.status}): ${serverMessage}`
+          : `Server error (HTTP ${response.status}). Please try again later or contact your system administrator.`,
+        response.status,
+      );
+    }
+    throw new FrappeRequestError(
+      serverMessage || `Request failed (HTTP ${response.status}).`,
+      response.status,
+    );
   }
 
   if (response.status === 204) {
