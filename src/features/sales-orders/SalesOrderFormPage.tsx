@@ -125,6 +125,7 @@ export default function SalesOrderFormPage() {
   const [companies, setCompanies] = useState<CompanyOption[]>([]),
     [canChangeCompany, setCanChangeCompany] = useState(false);
   const [employees, setEmployees] = useState<EmployeeOption[]>([]),
+    [employeesAvailable, setEmployeesAvailable] = useState(true),
     [items, setItems] = useState<ItemOption[]>([]);
   const [terms, setTerms] = useState<PaymentTermOption[]>([]),
     [priceLists, setPriceLists] = useState<SellingPriceListOption[]>([]);
@@ -206,6 +207,7 @@ export default function SalesOrderFormPage() {
         setCompanies(o.companies);
         setCanChangeCompany(o.canChangeCompany);
         setEmployees(o.employees);
+        setEmployeesAvailable(o.employeesAvailable);
         setItems(o.items);
         setTerms(o.paymentTerms);
         setPriceLists(o.priceLists);
@@ -883,18 +885,26 @@ export default function SalesOrderFormPage() {
                 <label className="grid gap-2 text-xs font-bold uppercase text-[#53645d]">
                   Sales Representative
                   <select
-                    disabled={readOnly}
+                    disabled={readOnly || !employeesAvailable}
                     className="min-h-11 rounded-[10px] border px-3 text-sm normal-case"
                     value={salesRep}
                     onChange={(e) => setSalesRep(e.target.value)}
                   >
                     <option value="">Select employee...</option>
+                    {salesRep && !employees.some((e) => e.name === salesRep) && (
+                      <option value={salesRep}>{salesRep}</option>
+                    )}
                     {employees.map((e) => (
                       <option key={e.name} value={e.name}>
                         {e.employee_name || e.name}
                       </option>
                     ))}
                   </select>
+                  {!employeesAvailable && (
+                    <small className="text-xs font-normal normal-case text-[#6d7d77]">
+                      Your account cannot read the employee list.
+                    </small>
+                  )}
                 </label>
                 <label className="grid gap-2 text-xs font-bold uppercase text-[#53645d]">
                   Order Date

@@ -2,25 +2,18 @@ import { FrappeRequestError, frappeApi } from '../../services/frappeApi';
 import type {
   BankAccountMatch,
   BankModeOfPayment,
+  PaymentAttachment,
   PaymentCompany,
   PaymentCustomer,
   PaymentDoctype,
   PaymentEntryRecord,
   PaymentListRecord,
-  PaymentListResult,
   PaymentOptions,
   PaymentRecord,
   PaymentRoutingRecord,
   WorkflowConfiguration,
   WorkflowTransition,
 } from './models';
-
-interface WorkflowListEntry {
-  name: string;
-  document_type: string;
-  workflow_state_field: string;
-  is_active: number;
-}
 
 interface ModeOfPaymentDocument {
   name: string;
@@ -59,22 +52,8 @@ async function getAllPages<T>(
 }
 
 async function getWorkflow(doctype: PaymentDoctype): Promise<WorkflowConfiguration | null> {
-  const workflows = await frappeApi.getList<WorkflowListEntry>(
-    'Workflow',
-    ['name', 'document_type', 'workflow_state_field', 'is_active'],
-    [
-      ['document_type', '=', doctype],
-      ['is_active', '=', 1],
-    ],
-    100,
-  );
-  const active = workflows.find(
-    (workflow) => workflow.document_type === doctype && Number(workflow.is_active) === 1,
-  );
-  if (!active) return null;
-
-  const workflow = await frappeApi.getDocument<WorkflowConfiguration>('Workflow', active.name);
-  return Number(workflow.is_active) === 1 && workflow.document_type === doctype
+  const workflow = await frappeApi.getActiveWorkflow<WorkflowConfiguration>(doctype);
+  return workflow
     ? { ...workflow, states: workflow.states ?? [], transitions: workflow.transitions ?? [] }
     : null;
 }
@@ -255,6 +234,34 @@ export function savePaymentDocument<T extends PaymentRecord>(
     : frappeApi.createDocument<T>(doctype, document);
 }
 
+export function getPaymentAttachments(
+  doctype: PaymentDoctype,
+  name: string,
+): Promise<PaymentAttachment[]> {
+  return frappeApi.getList<PaymentAttachment>(
+    'File',
+    ['name', 'file_name', 'file_url'],
+    [
+      ['attached_to_doctype', '=', doctype],
+      ['attached_to_name', '=', name],
+    ],
+    500,
+  );
+}
+
+/** Attaches a file to a saved Payment Entry or Payment Routing as a private file. */
+export function attachPaymentFile(
+  doctype: PaymentDoctype,
+  name: string,
+  file: File,
+): Promise<PaymentAttachment> {
+  return frappeApi.uploadFile<PaymentAttachment>(file, doctype, name, true);
+}
+
+export function attachmentDownloadUrl(attachment: PaymentAttachment): string {
+  return frappeApi.fileDownloadUrl(attachment.file_url);
+}
+
 export function submitPaymentDocument<T extends PaymentRecord>(document: T): Promise<T> {
   return frappeApi.callMethod<T>('frappe.client.submit', { doc: JSON.stringify(document) });
 }
@@ -316,7 +323,9 @@ export function documentStatus(
  * Payment Entries received from a customer through a bank mode of payment. Payment Entries that a
  * Payment Routing created are left out, since they are shown through their routing.
  */
-export async function getPayments(options: PaymentOptions): Promise<PaymentListResult> {
+export async function getPayments(
+  options: PaymentOptions,
+): Promise<{ records: PaymentListRecord[]; warnings: string[] }> {
   const routingWorkflow = options.workflows['Payment Routing'];
   const entryWorkflow = options.workflows['Payment Entry'];
   const routingStateField = routingWorkflow?.workflow_state_field?.trim();

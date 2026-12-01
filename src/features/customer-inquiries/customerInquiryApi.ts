@@ -17,13 +17,6 @@ interface UserCompanyPermission {
   applicable_for?: string | null;
 }
 
-interface WorkflowListEntry {
-  name: string;
-  document_type: string;
-  workflow_state_field: string;
-  is_active: number;
-}
-
 async function getAllPages<T>(
   doctype: string,
   fields: string[],
@@ -39,21 +32,8 @@ async function getAllPages<T>(
 }
 
 async function getWorkflow(): Promise<WorkflowConfiguration | null> {
-  const workflows = await frappeApi.getList<WorkflowListEntry>(
-    'Workflow',
-    ['name', 'document_type', 'workflow_state_field', 'is_active'],
-    [
-      ['document_type', '=', 'Customer Inquiry'],
-      ['is_active', '=', 1],
-    ],
-    100,
-  );
-  const active = workflows.find(
-    (workflow) => workflow.document_type === 'Customer Inquiry' && Number(workflow.is_active) === 1,
-  );
-  if (!active) return null;
-  const workflow = await frappeApi.getDocument<WorkflowConfiguration>('Workflow', active.name);
-  return Number(workflow.is_active) === 1 && workflow.document_type === 'Customer Inquiry'
+  const workflow = await frappeApi.getActiveWorkflow<WorkflowConfiguration>('Customer Inquiry');
+  return workflow
     ? { ...workflow, states: workflow.states ?? [], transitions: workflow.transitions ?? [] }
     : null;
 }
