@@ -17,12 +17,16 @@ export function PaymentEntryListPage() {
   const [currentPage, setCurrentPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [warnings, setWarnings] = useState<string[]>([]);
 
   async function loadRecords() {
     setLoading(true);
     setError('');
+    setWarnings([]);
     try {
-      setRecords(await getPayments(await loadPaymentOptions()));
+      const result = await getPayments(await loadPaymentOptions());
+      setRecords(result.records);
+      setWarnings(result.warnings);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not load Payment Entries.');
     } finally {
@@ -210,6 +214,16 @@ export function PaymentEntryListPage() {
               </button>
             </div>
           </div>
+
+          {warnings.map((warning) => (
+            <p
+              className="mt-3 rounded-xl border border-[#f1dfb8] bg-[#fffaf0] px-3 py-[10px] text-sm leading-[1.7] text-[#775522]"
+              key={warning}
+              role="status"
+            >
+              {warning}
+            </p>
+          ))}
 
           {error && (
             <div

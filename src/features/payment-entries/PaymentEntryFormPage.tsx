@@ -7,6 +7,7 @@ import {
   bankAccountProblem,
   documentStatus,
   getEntryBankAccount,
+  getCompanyBankAccounts,
   getPaymentDocument,
   getRoutingBankAccount,
   getWorkflowTransitions,
@@ -134,6 +135,9 @@ export function PaymentEntryFormPage({
   const [record, setRecord] = useState<PaymentRecord | null>(null);
   const [recordDoctype, setRecordDoctype] = useState<PaymentDoctype | null>(null);
   const [accountMatch, setAccountMatch] = useState<BankAccountMatch | null>(null);
+  const [companyBankAccounts, setCompanyBankAccounts] = useState<BankAccountMatch[]>([]);
+  const [companyAccountsLoading, setCompanyAccountsLoading] = useState(false);
+  const [companyAccountsError, setCompanyAccountsError] = useState('');
   const [accountChecking, setAccountChecking] = useState(false);
   const [accountError, setAccountError] = useState('');
   const [loadingOptions, setLoadingOptions] = useState(true);
@@ -156,6 +160,11 @@ export function PaymentEntryFormPage({
   );
   const docstatus = record?.docstatus ?? 0;
   const isReadOnly = Boolean(record && docstatus !== 0);
+  const accountCustomer =
+    destination === 'company' && accountMatch?.party_type === 'Customer' && accountMatch.party
+      ? accountMatch.party
+      : '';
+  const customerReadOnly = isReadOnly || Boolean(accountCustomer);
 
   const modeChoices = useMemo(() => {
     const available = (options?.modesOfPayment ?? [])
@@ -277,6 +286,38 @@ export function PaymentEntryFormPage({
     // showRecord and refreshTransitions only use state setters and their arguments.
   }, [name, routeDoctype]);
 
+  useEffect(() => {
+    let active = true;
+    if (destination !== 'company' || !values.company) {
+      setCompanyBankAccounts([]);
+      setCompanyAccountsError('');
+      setCompanyAccountsLoading(false);
+      return () => {
+        active = false;
+      };
+    }
+
+    setCompanyAccountsLoading(true);
+    setCompanyAccountsError('');
+    void getCompanyBankAccounts(values.company)
+      .then((accounts) => {
+        if (active) setCompanyBankAccounts(accounts);
+      })
+      .catch((cause: unknown) => {
+        if (active) {
+          setCompanyBankAccounts([]);
+          setCompanyAccountsError(`Could not load company bank accounts: ${errorText(cause)}`);
+        }
+      })
+      .finally(() => {
+        if (active) setCompanyAccountsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [destination, values.company]);
+
   function setField<K extends keyof PaymentFormValues>(field: K, value: PaymentFormValues[K]) {
     setValues((current) => ({ ...current, [field]: value }));
   }
@@ -290,7 +331,12 @@ export function PaymentEntryFormPage({
   }
 
   function setCompany(value: string) {
-    setValues((current) => ({ ...current, company: value, modeOfPayment: '' }));
+    setValues((current) => ({
+      ...current,
+      company: value,
+      modeOfPayment: '',
+      accountNo: '',
+    }));
     setAccountMatch(null);
     setAccountError('');
   }
@@ -299,6 +345,27 @@ export function PaymentEntryFormPage({
     setField('accountNo', value);
     setAccountMatch(null);
     setAccountError('');
+  }
+
+  function setCustomerFromAccount(customerName: string) {
+    const customer = options?.customers.find((option) => option.name === customerName);
+    setValues((current) => ({
+      ...current,
+      customer: customerName,
+      customerName: customer?.customer_name || customerName,
+    }));
+    setCustomerDropdownOpen(false);
+    setCustomerSearch('');
+  }
+
+  function selectCompanyAccount(accountName: string) {
+    const match = companyBankAccounts.find((account) => account.name === accountName) ?? null;
+    setAccountMatch(match);
+    setAccountError('');
+    setField('accountNo', match?.bank_account_no || match?.iban || '');
+    if (match?.party_type === 'Customer' && match.party) {
+      setCustomerFromAccount(match.party);
+    }
   }
 
   function selectCustomer(customer: { name: string; customer_name?: string | null }) {
@@ -317,9 +384,13 @@ export function PaymentEntryFormPage({
     const accountNo = values.accountNo.trim();
     if (
       accountMatch &&
-      (accountMatch.bank_account_no === accountNo || accountMatch.iban === accountNo)
+      (accountMatch.bank_account_no === accountNo ||
+        accountMatch.iban === accountNo ||
+        accountMatch.name === accountNo)
     ) {
-      return accountMatch;
+      const problem = bankAccountProblem(accountMatch, destination, values.company);
+      setAccountError(problem);
+      return problem ? null : accountMatch;
     }
     setAccountMatch(null);
     setAccountError('');
@@ -327,6 +398,10 @@ export function PaymentEntryFormPage({
     setAccountChecking(true);
     try {
       const match = await lookupBankAccount(accountNo);
+      setAccountMatch(match);
+      if (destination === 'company' && match.party_type === 'Customer' && match.party) {
+        setCustomerFromAccount(match.party);
+      }
       const problem = bankAccountProblem(match, destination, values.company);
       if (problem) {
         setAccountError(problem);
@@ -696,7 +771,7 @@ export function PaymentEntryFormPage({
                           aria-haspopup="listbox"
                           aria-expanded={customerDropdownOpen}
                           aria-invalid={!values.customer}
-                          disabled={isReadOnly}
+                          disabled={customerReadOnly}
                           onClick={() => {
                             setCustomerDropdownOpen((open) => !open);
                             setCustomerSearch('');
@@ -791,24 +866,68 @@ export function PaymentEntryFormPage({
                           : 'Paid Into Account Number *'
                       }
                     >
-                      <input
-                        className={inputClass}
-                        value={values.accountNo}
-                        disabled={isReadOnly}
-                        inputMode="numeric"
-                        autoComplete="off"
-                        aria-invalid={Boolean(accountError) || !values.accountNo.trim()}
-                        placeholder="Enter account number"
-                        onChange={(event) => setAccountNo(event.target.value)}
-                        onBlur={() => void checkAccount()}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter') {
-                            event.preventDefault();
-                            void checkAccount();
-                          }
-                        }}
-                      />
-                      {accountChecking ? (
+                      {destination === 'company' ? (
+                        <select
+                          className={inputClass}
+                          value={accountMatch?.name ?? ''}
+                          disabled={isReadOnly || companyAccountsLoading || !values.company}
+                          aria-invalid={Boolean(accountError) || !values.accountNo.trim()}
+                          onChange={(event) => selectCompanyAccount(event.target.value)}
+                        >
+                          <option value="">
+                            {companyAccountsLoading
+                              ? 'Loading company accounts...'
+                              : 'Select company account number...'}
+                          </option>
+                          {companyBankAccounts.map((account) => (
+                            <option key={account.name} value={account.name}>
+                              {[account.bank_account_no || account.iban, account.account_name]
+                                .filter(Boolean)
+                                .join(' - ') || account.name}
+                            </option>
+                          ))}
+                          {accountMatch &&
+                            !companyBankAccounts.some(
+                              (account) => account.name === accountMatch.name,
+                            ) && (
+                              <option value={accountMatch.name}>
+                                {[
+                                  accountMatch.bank_account_no || accountMatch.iban,
+                                  accountMatch.account_name,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' - ') || accountMatch.name}
+                              </option>
+                            )}
+                        </select>
+                      ) : (
+                        <input
+                          className={inputClass}
+                          value={values.accountNo}
+                          disabled={isReadOnly}
+                          inputMode="numeric"
+                          autoComplete="off"
+                          aria-invalid={Boolean(accountError) || !values.accountNo.trim()}
+                          placeholder="Enter account number"
+                          onChange={(event) => setAccountNo(event.target.value)}
+                          onBlur={() => void checkAccount()}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter') {
+                              event.preventDefault();
+                              void checkAccount();
+                            }
+                          }}
+                        />
+                      )}
+                      {companyAccountsLoading && destination === 'company' ? (
+                        <small className="text-xs font-normal text-[#6d7d77]" role="status">
+                          Loading company account numbers...
+                        </small>
+                      ) : companyAccountsError && destination === 'company' ? (
+                        <small className="text-xs font-normal text-[#a34539]" role="alert">
+                          {companyAccountsError}
+                        </small>
+                      ) : accountChecking ? (
                         <small className="text-xs font-normal text-[#6d7d77]" role="status">
                           Checking account number...
                         </small>
@@ -819,6 +938,15 @@ export function PaymentEntryFormPage({
                       ) : accountMatch ? (
                         <small className="text-xs font-semibold text-[#24765f]" role="status">
                           ✓ {bankAccountHolder(accountMatch)}
+                        </small>
+                      ) : !values.accountNo.trim() &&
+                        destination === 'company' &&
+                        !companyAccountsLoading &&
+                        !companyAccountsError &&
+                        values.company &&
+                        !companyBankAccounts.length ? (
+                        <small className="text-xs font-normal text-[#a34539]" role="status">
+                          No enabled company bank accounts found for {values.company}.
                         </small>
                       ) : (
                         !values.accountNo.trim() && (

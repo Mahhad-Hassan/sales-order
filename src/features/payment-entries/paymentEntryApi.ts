@@ -1,4 +1,4 @@
-import { frappeApi } from '../../services/frappeApi';
+import { FrappeRequestError, frappeApi } from '../../services/frappeApi';
 import type {
   BankAccountMatch,
   BankModeOfPayment,
@@ -7,6 +7,7 @@ import type {
   PaymentDoctype,
   PaymentEntryRecord,
   PaymentListRecord,
+  PaymentListResult,
   PaymentOptions,
   PaymentRecord,
   PaymentRoutingRecord,
@@ -14,9 +15,11 @@ import type {
   WorkflowTransition,
 } from './models';
 
-interface DocTypeBundleDocument {
-  name?: string;
-  __workflow_docs?: Array<WorkflowConfiguration & { doctype?: string }>;
+interface WorkflowListEntry {
+  name: string;
+  document_type: string;
+  workflow_state_field: string;
+  is_active: number;
 }
 
 interface ModeOfPaymentDocument {
@@ -55,19 +58,23 @@ async function getAllPages<T>(
   }
 }
 
-/**
- * Active workflow for a doctype, read from the doctype's form metadata the same way Frappe's desk
- * does. Unlike listing the Workflow doctype, this only needs read access to the doctype itself.
- */
 async function getWorkflow(doctype: PaymentDoctype): Promise<WorkflowConfiguration | null> {
-  const response = await frappeApi.callMethodResponse<unknown>('frappe.desk.form.load.getdoctype', {
-    doctype,
-  });
-  const docs = Array.isArray(response.docs) ? (response.docs as DocTypeBundleDocument[]) : [];
-  const workflow = docs
-    .find((doc) => doc.name === doctype)
-    ?.__workflow_docs?.find((doc) => (doc.doctype ?? 'Workflow') === 'Workflow');
-  return workflow && Number(workflow.is_active) === 1 && workflow.document_type === doctype
+  const workflows = await frappeApi.getList<WorkflowListEntry>(
+    'Workflow',
+    ['name', 'document_type', 'workflow_state_field', 'is_active'],
+    [
+      ['document_type', '=', doctype],
+      ['is_active', '=', 1],
+    ],
+    100,
+  );
+  const active = workflows.find(
+    (workflow) => workflow.document_type === doctype && Number(workflow.is_active) === 1,
+  );
+  if (!active) return null;
+
+  const workflow = await frappeApi.getDocument<WorkflowConfiguration>('Workflow', active.name);
+  return Number(workflow.is_active) === 1 && workflow.document_type === doctype
     ? { ...workflow, states: workflow.states ?? [], transitions: workflow.transitions ?? [] }
     : null;
 }
@@ -148,6 +155,15 @@ export async function lookupBankAccount(accountNo: string): Promise<BankAccountM
     );
   }
   return matches[0];
+}
+
+export async function getCompanyBankAccounts(company: string): Promise<BankAccountMatch[]> {
+  if (!company) return [];
+  return getAllPages<BankAccountMatch>('Bank Account', bankAccountFields, [
+    ['company', '=', company],
+    ['is_company_account', '=', 1],
+    ['disabled', '=', 0],
+  ]);
 }
 
 /** Checks that a looked-up account can be used for the chosen destination. */
@@ -300,7 +316,7 @@ export function documentStatus(
  * Payment Entries received from a customer through a bank mode of payment. Payment Entries that a
  * Payment Routing created are left out, since they are shown through their routing.
  */
-export async function getPayments(options: PaymentOptions): Promise<PaymentListRecord[]> {
+export async function getPayments(options: PaymentOptions): Promise<PaymentListResult> {
   const routingWorkflow = options.workflows['Payment Routing'];
   const entryWorkflow = options.workflows['Payment Entry'];
   const routingStateField = routingWorkflow?.workflow_state_field?.trim();
@@ -310,6 +326,7 @@ export async function getPayments(options: PaymentOptions): Promise<PaymentListR
     options.customers.map((customer) => [customer.name, customer.customer_name || customer.name]),
   );
 
+  let routingWarning = '';
   const [routings, entries] = await Promise.all([
     getAllPages<PaymentRoutingRecord>(
       'Payment Routing',
@@ -332,7 +349,14 @@ export async function getPayments(options: PaymentOptions): Promise<PaymentListR
         ['party_type_1', '=', 'Customer'],
         ['payment_type_1', '=', 'Receive'],
       ],
-    ),
+    ).catch((error: unknown) => {
+      if (error instanceof FrappeRequestError && error.status === 404) {
+        routingWarning =
+          'Payment Routing records are unavailable because the Payment Routing DocType was not found in Frappe. Payment Entries to the company are still shown.';
+        return [] as PaymentRoutingRecord[];
+      }
+      throw error;
+    }),
     bankModes.length
       ? getAllPages<PaymentEntryRecord>(
           'Payment Entry',
@@ -365,7 +389,7 @@ export async function getPayments(options: PaymentOptions): Promise<PaymentListR
     ),
   );
 
-  return [
+  const records = [
     ...routings.map((routing): PaymentListRecord => ({
       doctype: 'Payment Routing',
       name: routing.name,
@@ -395,4 +419,5 @@ export async function getPayments(options: PaymentOptions): Promise<PaymentListR
         status: documentStatus(entry, entryWorkflow),
       })),
   ].sort((a, b) => b.postingDate.localeCompare(a.postingDate) || b.name.localeCompare(a.name));
+  return { records, warnings: routingWarning ? [routingWarning] : [] };
 }

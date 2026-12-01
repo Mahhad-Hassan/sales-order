@@ -113,6 +113,11 @@ export interface PaymentListRecord {
   status: string;
 }
 
+export interface PaymentListResult {
+  records: PaymentListRecord[];
+  warnings: string[];
+}
+
 export interface PaymentFormValues {
   destination: PaymentDestination;
   company: string;
