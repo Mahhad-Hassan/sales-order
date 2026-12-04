@@ -1,4 +1,4 @@
-@import "tailwindcss";
+@import 'tailwindcss';
 
 html {
   min-width: 320px;
@@ -21,9 +21,66 @@ textarea {
   font-family: inherit;
 }
 
+.sales-order-page input:disabled,
+.sales-order-page input[readonly],
+.sales-order-page select:disabled,
+.sales-order-page textarea:disabled {
+  background-color: #f1f4f2;
+  color: #6d7d77;
+  cursor: not-allowed;
+}
+
+.sales-order-search-input::placeholder {
+  color: #9aa9a2;
+}
+
 input:focus-visible,
 textarea:focus-visible,
 button:focus-visible {
   outline: 2px solid #55763e;
   outline-offset: -2px;
+}
+
+.sales-items-table {
+  border-spacing: 0 8px;
+  color: #1c2b26;
+}
+
+.sales-items-table th {
+  padding: 0 14px 4px;
+  color: #6d7d77;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.7px;
+  text-align: left;
+  text-transform: uppercase;
+}
+
+.sales-items-table td {
+  height: 50px;
+  padding: 8px 10px;
+  border: 1px solid #e3eae6;
+  background: #f3f9f6;
+}
+
+.sales-items-table tbody tr:hover td {
+  background: #eaf5f0;
+}
+
+.sales-items-table td:first-child {
+  border-radius: 12px 0 0 12px;
+}
+
+.sales-items-table td:last-child {
+  border-radius: 0 12px 12px 0;
+  color: #14332b;
+  font-weight: 700;
+}
+
+.sales-items-table td input,
+.sales-items-table td select {
+  border: 1px solid #e3eae6;
+  border-radius: 6px;
+  background-color: #fff;
+  color: #1c2b26;
 }
