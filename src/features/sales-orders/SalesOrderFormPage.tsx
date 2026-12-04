@@ -48,6 +48,10 @@ interface Row {
 }
 const today = () => new Date().toISOString().slice(0, 10);
 const money = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+const sectionTitleClass =
+  'mb-4 flex items-center gap-[10px] text-[13px] font-extrabold uppercase tracking-[0.8px] text-[#24765f] before:h-2 before:w-2 before:shrink-0 before:rounded-full before:bg-[#f59e0b] before:content-[""]';
+const saveActionClass =
+  'rounded-xl border-2 border-[#185a46] bg-gradient-to-br from-[#24765f] to-[#185a46] px-4 py-2 font-bold text-white shadow-[0_8px_22px_rgb(24_90_70_/_34%)] hover:from-[#1f6b55] hover:to-[#124936]';
 const completeParty = (party: Partial<PartyDetails>, name = ''): PartyDetails => ({
   name: party.name ?? name,
   companyName: party.companyName ?? '',
@@ -728,7 +732,7 @@ export default function SalesOrderFormPage() {
   }
 
   return (
-    <div className="min-h-screen bg-[#f4f7f5] text-[#1c2b26]">
+    <div className="sales-order-page min-h-screen bg-[#f4f7f5] text-[#1c2b26]">
       <header className="relative flex min-h-[72px] items-center justify-between border-b border-[#e3eae6] bg-white px-[clamp(20px,5vw,76px)] max-[580px]:px-4">
         <Link to="/home" className="inline-flex items-center gap-3 no-underline text-[#14332b]">
           <span className="grid h-[42px] w-[42px] place-items-center rounded-xl bg-gradient-to-br from-[#2d8a70] to-[#14332b] text-sm font-extrabold text-white">
@@ -771,7 +775,7 @@ export default function SalesOrderFormPage() {
             <button
               type="button"
               onClick={() => navigate('/sales-orders')}
-              className="rounded-[10px] border px-3 py-2 text-sm font-semibold"
+              className="rounded-[10px] border border-[#b9dccf] bg-[#e6f3ee] px-3 py-2 text-sm font-semibold text-[#24765f] hover:bg-[#d7eee5]"
             >
               ← Back to Sales Orders
             </button>
@@ -781,14 +785,14 @@ export default function SalesOrderFormPage() {
                   type="button"
                   disabled={assignmentLoading}
                   onClick={() => void openAssignmentDialog()}
-                  className="rounded-[10px] border px-4 py-2 text-sm font-semibold"
+                  className="rounded-[10px] border border-[#b9dccf] bg-[#e6f3ee] px-4 py-2 text-sm font-semibold text-[#24765f] hover:bg-[#f3f9f6]"
                 >
                   {assignmentLoading ? 'Loading...' : 'Assign'}
                 </button>
               )}
               <Link
                 to="/sales-order/new"
-                className="rounded-[10px] border px-4 py-2 text-sm font-bold text-[#24765f] no-underline"
+                className="rounded-[10px] border border-[#b9dccf] bg-[#e6f3ee] px-4 py-2 text-sm font-bold text-[#24765f] no-underline hover:bg-[#d7eee5]"
               >
                 New Order
               </Link>
@@ -840,7 +844,7 @@ export default function SalesOrderFormPage() {
               </p>
             )}
             <section className="rounded-2xl border border-[#e3eae6] bg-white p-5">
-              <h2 className="mb-4 border-b pb-3 text-lg font-bold">Order Information</h2>
+              <h2 className={sectionTitleClass}>Order Information</h2>
               <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
                 <label className="relative grid gap-2 text-xs font-bold uppercase text-[#53645d]">
                   Customer
@@ -867,7 +871,7 @@ export default function SalesOrderFormPage() {
                             type="button"
                             key={c.docName}
                             onClick={() => void chooseCustomer(c)}
-                            className="block w-full rounded px-2 py-2 text-left normal-case hover:bg-[#eef6f2]"
+                            className="block w-full rounded px-2 py-2 text-left normal-case hover:bg-[#f3f9f6] hover:text-[#24765f]"
                           >
                             {c.displayName} <small className="text-[#81928a]">{c.docName}</small>
                           </button>
@@ -877,7 +881,7 @@ export default function SalesOrderFormPage() {
                         <p className="p-2 normal-case">Searching customers...</p>
                       )}
                       {!customerSearchLoading && !customerOptions.length && (
-                        <p className="p-2 normal-case">No customers found.</p>
+                        <p className="p-2 text-[#555] normal-case">No customers found.</p>
                       )}
                     </div>
                   )}
@@ -956,7 +960,13 @@ export default function SalesOrderFormPage() {
             <div className="grid gap-5 lg:grid-cols-2">
               {(['Bill To', 'Ship To'] as const).map((label, kind) => (
                 <section key={label} className="rounded-2xl border border-[#e3eae6] bg-white p-5">
-                  <h2 className="mb-4 border-b pb-3 text-lg font-bold">{label}</h2>
+                  <h2
+                    className={`mb-4 rounded-t-[15px] px-[18px] py-[13px] text-[13px] font-extrabold tracking-[0.8px] ${
+                      kind === 0 ? 'bg-[#fff4e0] text-[#9a5b00]' : 'bg-[#e6f3ee] text-[#24765f]'
+                    }`}
+                  >
+                    {label}
+                  </h2>
                   <div className="grid gap-3">
                     <select
                       disabled={readOnly}
@@ -1012,7 +1022,7 @@ export default function SalesOrderFormPage() {
               ))}
             </div>
             <section className="rounded-2xl border border-[#e3eae6] bg-white p-5">
-              <h2 className="mb-4 border-b pb-3 text-lg font-bold">Dates &amp; Terms</h2>
+              <h2 className={sectionTitleClass}>Dates &amp; Terms</h2>
               <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
                 <label className="grid gap-2 text-xs font-bold">
                   Delivery Date
@@ -1070,9 +1080,9 @@ export default function SalesOrderFormPage() {
               </div>
             </section>
             <section className="overflow-hidden rounded-2xl border border-[#e3eae6] bg-white p-5">
-              <h2 className="mb-4 border-b pb-3 text-lg font-bold">Items</h2>
+              <h2 className={sectionTitleClass}>Items</h2>
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[760px] table-fixed">
+                <table className="sales-items-table w-full min-w-[760px] table-fixed">
                   <thead>
                     <tr className="text-xs">
                       <th className="w-[34%]">Product Name</th>
@@ -1084,7 +1094,7 @@ export default function SalesOrderFormPage() {
                   </thead>
                   <tbody>
                     {rows.map((r, i) => (
-                      <tr key={i} className="border-t">
+                      <tr key={i}>
                         <td>
                           <input
                             list="sales-order-items"
@@ -1147,7 +1157,7 @@ export default function SalesOrderFormPage() {
                             {i > 0 && !readOnly && (
                               <button
                                 type="button"
-                                className="px-2 text-xs text-[#a34539]"
+                                className="px-2 text-xs text-[#b4432f] hover:text-[#8f2f21]"
                                 onClick={() => setRows((r) => r.filter((_, n) => n !== i))}
                               >
                                 Remove
@@ -1170,7 +1180,7 @@ export default function SalesOrderFormPage() {
               <button
                 type="button"
                 disabled={readOnly}
-                className="mt-3 w-full rounded border border-dashed py-2 text-[#24765f]"
+                className="mt-3 w-full rounded-xl border-[1.5px] border-dashed border-[#9fcdbd] bg-[#f3f9f6] py-3 font-bold text-[#24765f] hover:bg-[#e6f3ee]"
                 onClick={() =>
                   setRows((r) => [...r, { productName: '', quantity: '', unit: '', unitPrice: '' }])
                 }
@@ -1185,7 +1195,7 @@ export default function SalesOrderFormPage() {
               </div>
             </section>
             <section className="rounded-2xl border border-[#e3eae6] bg-white p-5">
-              <h2 className="mb-4 border-b pb-3 text-lg font-bold">Remarks</h2>
+              <h2 className={sectionTitleClass}>Remarks</h2>
               <textarea
                 disabled={readOnly}
                 rows={5}
@@ -1197,7 +1207,7 @@ export default function SalesOrderFormPage() {
             </section>
             {!!taxes?.length && (
               <section className="overflow-x-auto rounded-2xl border border-[#e3eae6] bg-white p-5">
-                <h2 className="mb-4 text-lg font-bold">Taxes and Charges</h2>
+                <h2 className={sectionTitleClass}>Taxes and Charges</h2>
                 <table className="w-full text-sm">
                   <thead>
                     <tr>
@@ -1234,17 +1244,13 @@ export default function SalesOrderFormPage() {
                       key={t.action}
                       disabled={saving}
                       onClick={() => void applyTransition(t)}
-                      className="rounded-lg bg-[#24765f] px-4 py-2 font-bold text-white"
+                      className={saveActionClass}
                     >
                       {t.action}
                     </button>
                   ))}
                 {!existingName && !loading && (
-                  <button
-                    type="submit"
-                    disabled={saving || loading}
-                    className="rounded-lg bg-[#24765f] px-4 py-2 font-bold text-white"
-                  >
+                  <button type="submit" disabled={saving || loading} className={saveActionClass}>
                     {saving ? 'Saving...' : 'Submit Sales Order'}
                   </button>
                 )}
@@ -1254,7 +1260,7 @@ export default function SalesOrderFormPage() {
                       type="button"
                       disabled={saving}
                       onClick={() => void persist(false)}
-                      className="rounded-lg bg-[#24765f] px-4 py-2 font-bold text-white"
+                      className={saveActionClass}
                     >
                       {saving ? 'Saving...' : 'Update Sales Order'}
                     </button>

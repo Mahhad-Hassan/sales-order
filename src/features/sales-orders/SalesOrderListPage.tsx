@@ -116,7 +116,16 @@ export default function SalesOrderListPage() {
   function badge(status: string) {
     const name = status.replace(/\s+\(\d+\)$/, '');
     const style = (styles[name] ?? '').toLowerCase();
-    return `inline-flex rounded-full px-2 py-1 text-[11px] font-bold ${style === 'success' || style === 'primary' ? 'bg-[#e3f2eb] text-[#24765f]' : style === 'danger' ? 'bg-[#fdebe8] text-[#a34539]' : style === 'warning' ? 'bg-[#fff3d6] text-[#8a6818]' : 'bg-[#edf1ef] text-[#53645d]'}`;
+    const colors: Record<string, string> = {
+      success: 'bg-[#dcfce7] text-[#166534]',
+      danger: 'bg-[#fee2e2] text-[#991b1b]',
+      inverse: 'bg-[#1f2937] text-white',
+      primary: 'bg-[#1e3a8a] text-white',
+      info: 'bg-[#dbeafe] text-[#1d4ed8]',
+      warning: 'bg-[#ffedd5] text-[#c2410c]',
+      default: 'bg-[#eef1f0] text-[#586760]',
+    };
+    return `inline-flex rounded-full px-2 py-1 text-[11px] font-bold ${colors[style] ?? colors.default}`;
   }
   async function signOut() {
     await logout();
@@ -172,7 +181,7 @@ export default function SalesOrderListPage() {
             <label className="flex w-full max-w-[520px] flex-col gap-[6px] text-[11px] font-bold uppercase tracking-wide text-[#6d7d77]">
               Search Sales Orders
               <input
-                className="min-h-11 rounded-xl border border-[#e3eae6] bg-[#fbfdfc] px-3 text-base normal-case text-[#1c2b26] outline-none focus:border-[#24765f]"
+                className="sales-order-search-input min-h-11 rounded-xl border border-[#e3eae6] bg-[#fbfdfc] px-3 text-base normal-case text-[#1c2b26] outline-none focus:border-[#24765f]"
                 value={search}
                 onChange={(e) => {
                   setSearch(e.target.value);
@@ -216,7 +225,7 @@ export default function SalesOrderListPage() {
                 </select>
               </label>
               <button
-                className="min-h-11 rounded-xl border border-[#b9dccf] bg-[#e6f3ee] px-3 text-sm font-semibold text-[#24765f]"
+                className="min-h-11 rounded-xl border border-[#b9dccf] bg-[#e6f3ee] px-3 text-sm font-semibold text-[#24765f] hover:bg-[#d7eee5]"
                 disabled={loading}
                 onClick={() => void load()}
               >
@@ -224,7 +233,7 @@ export default function SalesOrderListPage() {
               </button>
               <Link
                 to="/sales-order/new"
-                className="inline-flex min-h-11 items-center rounded-xl bg-[#24765f] px-4 text-sm font-bold text-white no-underline"
+                className="inline-flex min-h-11 items-center rounded-xl bg-[#24765f] px-4 text-sm font-bold text-white no-underline shadow-[0_6px_16px_rgb(36_118_95_/_24%)] hover:bg-[#1b604d]"
               >
                 + New Sales Order
               </Link>
@@ -275,7 +284,7 @@ export default function SalesOrderListPage() {
                       key={o.name}
                       role="row"
                       onClick={() => navigate(`/sales-order/${encodeURIComponent(o.name)}`)}
-                      className="grid w-full grid-cols-2 items-center gap-3 rounded-[14px] border border-l-[3px] border-[#e3eae6] border-l-[#cfe7dd] bg-[#fbfdfc] px-[14px] py-[13px] text-left text-[#1c2b26] hover:bg-[#f3f9f6] md:grid-cols-[1.25fr_1.2fr_1fr_.9fr_.85fr_.9fr_.9fr]"
+                      className="grid w-full grid-cols-2 items-center gap-3 rounded-[14px] border border-l-[3px] border-[#e3eae6] border-l-[#cfe7dd] bg-[#fbfdfc] px-[14px] py-[13px] text-left text-[#1c2b26] hover:border-[#9fcdbd] hover:border-l-[#79b9a2] hover:bg-[#f3f9f6] md:grid-cols-[1.25fr_1.2fr_1fr_.9fr_.85fr_.9fr_.9fr]"
                     >
                       <span className="font-bold text-[#24765f]">{o.name}</span>
                       <span className="truncate">{o.customer_name || o.customer}</span>
