@@ -922,7 +922,7 @@ export function CustomerInquiryFormPage() {
                                 </button>
                               ))
                             ) : (
-                              <p className="m-0 px-3 py-3 text-sm text-[#6d7d77]" role="status">
+                              <p className="m-0 px-3 py-3 text-sm text-[#555]" role="status">
                                 No matching customers.
                               </p>
                             )}
