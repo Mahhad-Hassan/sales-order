@@ -9,6 +9,7 @@ import {
   bankAccountProblem,
   documentStatus,
   getEntryBankAccount,
+  getCompanyBankAccounts,
   getPaymentAttachments,
   getPaymentDocument,
   getRoutingBankAccount,
@@ -148,6 +149,8 @@ export function PaymentEntryFormPage({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  const [summaryError, setSummaryError] = useState('');
   const [workflowError, setWorkflowError] = useState('');
   const [transitions, setTransitions] = useState<WorkflowTransition[]>([]);
   const [transitionsLoading, setTransitionsLoading] = useState(false);
@@ -468,12 +471,22 @@ export function PaymentEntryFormPage({
     }
   }
 
-  async function completeSave(submit: boolean, workflowAction = false, existingAction?: string) {
+  async function completeSave(
+    submit: boolean,
+    workflowAction = false,
+    existingAction?: string,
+    fromSummary = false,
+  ) {
     if (loadingOptions || loading || saving || isReadOnly) return;
     setError('');
     setMessage('');
+    if (fromSummary) setSummaryError('');
+    const reportError = (message: string) => {
+      if (fromSummary) setSummaryError(message);
+      else setError(message);
+    };
     if (!destination) {
-      setError('Select where the payment was made: Payment to Company or Payment to 3rd Party.');
+      reportError('Select where the payment was made: Payment to Company or Payment to 3rd Party.');
       return;
     }
     const target = doctypeFor(destination);
@@ -486,20 +499,20 @@ export function PaymentEntryFormPage({
       !values.referenceNo.trim() ||
       !values.referenceDate;
     if (requiredMissing) {
-      setError(
+      reportError(
         'Complete the required customer, mode of payment, account number, amount, reference no, and reference date fields.',
       );
       return;
     }
     const amount = Number(values.amount);
     if (!Number.isFinite(amount) || amount <= 0) {
-      setError('Enter an amount greater than zero.');
+      reportError('Enter an amount greater than zero.');
       return;
     }
     const mode = options?.modesOfPayment.find((option) => option.name === values.modeOfPayment);
     const modeAccount = mode?.defaultAccounts[values.company];
     if (!mode || !modeAccount) {
-      setError(`Select a bank mode of payment that is set up for ${values.company}.`);
+      reportError(`Select a bank mode of payment that is set up for ${values.company}.`);
       return;
     }
 
@@ -507,7 +520,7 @@ export function PaymentEntryFormPage({
     try {
       const match = await checkAccount();
       if (!match) {
-        setError('Enter a valid account number before saving.');
+        reportError('Enter a valid account number before saving.');
         return;
       }
       const referenceNo = values.referenceNo.trim();
@@ -614,11 +627,40 @@ export function PaymentEntryFormPage({
       if (saved.name !== name || target !== routeDoctype)
         void navigate(savedPath, { replace: true });
       if (workflowActive && saved.docstatus !== 2) await refreshTransitions(target, saved.name);
+      if (fromSummary) {
+        if (submitError) {
+          setSummaryError(submitError);
+        } else {
+          setSummaryOpen(false);
+        }
+      } else if (!submit && !workflowAction && saved.docstatus === 0) {
+        setSummaryError(submitError);
+        setSummaryOpen(true);
+      }
     } catch (cause) {
-      setError(errorText(cause));
+      if (fromSummary) setSummaryError(errorText(cause));
+      else setError(errorText(cause));
     } finally {
       setSaving(false);
     }
+  }
+
+  function submitFromSummary() {
+    if (workflowActive) {
+      const transition =
+        transitions.find((option) => option.action.toLocaleLowerCase() === 'submit') ??
+        transitions.find((option) => {
+          const nextState = workflow?.states?.find((state) => state.state === option.next_state);
+          return Number(nextState?.doc_status) === 1;
+        });
+      if (!transition) {
+        setSummaryError('No workflow action is currently available to submit this payment.');
+        return;
+      }
+      void completeSave(false, true, transition.action, true);
+      return;
+    }
+    void completeSave(true, false, undefined, true);
   }
 
   async function runWorkflowAction(action: string) {
@@ -1227,14 +1269,6 @@ export function PaymentEntryFormPage({
                     >
                       {saving ? 'Saving...' : 'Save Draft'}
                     </button>
-                    <button
-                      className="min-h-11 rounded-xl bg-[#24765f] px-5 text-sm font-bold text-white hover:bg-[#195b48] disabled:opacity-60"
-                      type="button"
-                      disabled={saving}
-                      onClick={() => void completeSave(true)}
-                    >
-                      {saving ? 'Submitting...' : 'Submit Payment'}
-                    </button>
                   </>
                 ) : (
                   <p className="m-0 text-sm text-[#6d7d77]" role="status">
@@ -1251,6 +1285,85 @@ export function PaymentEntryFormPage({
           )}
         </section>
       </main>
+      {summaryOpen && record && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#10251f]/60 p-4"
+          role="presentation"
+        >
+          <section
+            className="my-auto w-full max-w-2xl rounded-2xl border border-[#e3eae6] bg-white p-5 shadow-2xl sm:p-7"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="payment-summary-title"
+            aria-describedby="payment-summary-description"
+          >
+            <div className="mb-5">
+              <p className="mb-1 text-xs font-bold uppercase tracking-wider text-[#24765f]">
+                Draft saved
+              </p>
+              <h2 className="m-0 text-2xl font-extrabold text-[#14332b]" id="payment-summary-title">
+                Payment Summary
+              </h2>
+              <p className="mb-0 mt-2 text-sm text-[#6d7d77]" id="payment-summary-description">
+                Review the payment details before submitting.
+              </p>
+            </div>
+            <dl className="m-0 grid grid-cols-1 gap-4 rounded-xl bg-[#f4f7f5] p-4 text-sm sm:grid-cols-2">
+              <Info label="Payment ID" value={record.name} />
+              <Info label="Payment Destination" value={destinationLabel} />
+              <Info label="Company" value={values.company} />
+              <Info label="Customer" value={values.customerName || values.customer} />
+              <Info label="Mode of Payment" value={values.modeOfPayment} />
+              <Info label="Account Number" value={values.accountNo} />
+              <Info
+                label="Amount"
+                value={
+                  Number.isFinite(Number(values.amount))
+                    ? Number(values.amount).toLocaleString(undefined, {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })
+                    : values.amount
+                }
+              />
+              <Info label="Reference No" value={values.referenceNo} />
+              <Info label="Reference Date" value={values.referenceDate} />
+            </dl>
+            {summaryError && (
+              <p
+                className="mb-0 mt-4 rounded-xl border border-[#f1d4d0] bg-[#fff7f6] px-3 py-2 text-sm text-[#a34539]"
+                role="alert"
+              >
+                {summaryError}
+              </p>
+            )}
+            <div className="mt-6 flex flex-wrap justify-end gap-3">
+              <button
+                className="min-h-11 rounded-[10px] border border-[#d6e0da] bg-white px-5 py-2 text-sm font-bold text-[#24765f] hover:bg-[#f3f8f5] disabled:opacity-60"
+                type="button"
+                disabled={saving}
+                onClick={() => {
+                  setSummaryOpen(false);
+                  setSummaryError('');
+                }}
+              >
+                Edit
+              </button>
+              <button
+                className="min-h-11 rounded-[10px] bg-[#24765f] px-5 py-2 text-sm font-bold text-white hover:bg-[#195b48] disabled:cursor-wait disabled:opacity-60"
+                type="button"
+                disabled={
+                  saving ||
+                  Boolean(summaryError && summaryError.includes('file could not be attached'))
+                }
+                onClick={submitFromSummary}
+              >
+                {saving ? 'Submitting...' : 'Submit'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }
