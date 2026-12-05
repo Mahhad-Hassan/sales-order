@@ -85,16 +85,29 @@ async function getBankModesOfPayment(): Promise<BankModeOfPayment[]> {
 }
 
 export async function loadPaymentOptions(): Promise<PaymentOptions> {
-  const [customers, companies, modesOfPayment, entryWorkflow, routingWorkflow] = await Promise.all([
-    getAllPages<PaymentCustomer>('Customer', ['name', 'customer_name'], [['disabled', '=', 0]]),
-    getAllPages<PaymentCompany>('Company', ['name', 'default_currency']),
-    getBankModesOfPayment(),
-    getWorkflow('Payment Entry'),
-    getWorkflow('Payment Routing'),
-  ]);
+  const [customers, allCompanies, permissions, modesOfPayment, entryWorkflow, routingWorkflow] =
+    await Promise.all([
+      getAllPages<PaymentCustomer>('Customer', ['name', 'customer_name'], [['disabled', '=', 0]]),
+      getAllPages<PaymentCompany>('Company', ['name', 'default_currency']),
+      frappeApi.getCurrentUserPermissions(),
+      getBankModesOfPayment(),
+      getWorkflow('Payment Entry'),
+      getWorkflow('Payment Routing'),
+    ]);
+  const applicableCompanyPermissions = (permissions.Company ?? []).filter(
+    (permission) =>
+      !permission.applicable_for ||
+      permission.applicable_for === 'Payment Entry' ||
+      permission.applicable_for === 'Payment Routing',
+  );
+  const allowedCompanies = applicableCompanyPermissions.length
+    ? new Set(applicableCompanyPermissions.map((permission) => permission.doc))
+    : null;
   return {
     customers,
-    companies,
+    companies: allowedCompanies
+      ? allCompanies.filter((company) => allowedCompanies.has(company.name))
+      : allCompanies,
     modesOfPayment,
     workflows: { 'Payment Entry': entryWorkflow, 'Payment Routing': routingWorkflow },
   };
